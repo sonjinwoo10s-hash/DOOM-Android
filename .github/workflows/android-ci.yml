@@ -44,15 +44,48 @@ jobs:
             --release-type patch \
             --skip-github-api
 
+      - name: Check Production Signing Secret Availability
+        id: signing_check
+        env:
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          HAS_STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
+          HAS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
+          HAS_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
+          CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 || vars.ANDROID_SIGNING_CERT_SHA256 }}
+        run: |
+          if [ "$HAS_KEYSTORE" = "true" ] && [ "$HAS_STORE_PASS" = "true" ] && [ "$HAS_ALIAS" = "true" ] && [ "$HAS_KEY_PASS" = "true" ]; then
+            if [ -n "$CERT_SHA256" ]; then
+              python3 -c "import os, sys; from scripts.release.release_manager import KNOWN_DEBUG_CERT_SHA256, normalize_sha256; fp = normalize_sha256(os.environ.get('CERT_SHA256', '')); sys.exit('ERROR: ANDROID_SIGNING_CERT_SHA256 is malformed (expected 64 hex chars).') if not fp else None; sys.exit('ERROR: ANDROID_SIGNING_CERT_SHA256 matches the debug.keystore certificate and is forbidden.') if fp == KNOWN_DEBUG_CERT_SHA256 else None"
+            fi
+            echo "has_production_signing=true" >> "$GITHUB_OUTPUT"
+            echo "Production signing credentials detected (values masked)."
+          elif [ "$HAS_KEYSTORE" = "true" ] || [ "$HAS_STORE_PASS" = "true" ] || [ "$HAS_ALIAS" = "true" ] || [ "$HAS_KEY_PASS" = "true" ]; then
+            echo "ERROR: Incomplete production signing credentials. Configure all four: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD."
+            exit 1
+          else
+            echo "has_production_signing=false" >> "$GITHUB_OUTPUT"
+            echo "No production signing credentials configured; CI will build an unsigned release APK."
+          fi
+
       - name: Decode Production Keystore (Only When Configured)
         id: keystore
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        if: steps.signing_check.outputs.has_production_signing == 'true'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           KEYSTORE_PATH="/tmp/release.keystore"
           umask 077
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          if [ ! -s "$KEYSTORE_PATH" ]; then
+            echo "ERROR: Decoded keystore is empty."
+            exit 1
+          fi
+          if ! keytool -list -keystore "$KEYSTORE_PATH" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null 2>&1; then
+            echo "ERROR: Production keystore cannot be opened or alias is invalid."
+            exit 1
+          fi
           echo "keystore_path=$KEYSTORE_PATH" >> "$GITHUB_OUTPUT"
 
       - name: Run Unit Tests (Robolectric)
@@ -66,13 +99,15 @@ jobs:
 
       - name: Build Release APK (Production-Signed If Secrets Present, Else Unsigned)
         env:
+          HAS_PRODUCTION_SIGNING: ${{ steps.signing_check.outputs.has_production_signing }}
           ANDROID_KEYSTORE_PATH: ${{ steps.keystore.outputs.keystore_path }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          DOOM_REQUIRE_PRODUCTION_SIGNING: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && 'true' || 'false' }}
+          ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 || vars.ANDROID_SIGNING_CERT_SHA256 }}
+          DOOM_REQUIRE_PRODUCTION_SIGNING: ${{ steps.signing_check.outputs.has_production_signing }}
         run: |
-          if [ "${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}" = "true" ]; then
+          if [ "$HAS_PRODUCTION_SIGNING" = "true" ]; then
             NEXT_VER=$(python3 -c "from pathlib import Path; from scripts.release.release_manager import load_ledger, reconcile_and_allocate; a = reconcile_and_allocate(load_ledger(Path('release/version-ledger.json')), 'patch', [], set(), True); print(f'{a.nextVersionCode} {a.nextVersionName}')")
             NEXT_CODE="${NEXT_VER%% *}"
             NEXT_NAME="${NEXT_VER#* }"
@@ -84,16 +119,14 @@ jobs:
           fi
 
       - name: Verify APK Signature & Cert Continuity (If Production Signed)
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        if: steps.signing_check.outputs.has_production_signing == 'true'
         env:
           ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 || vars.ANDROID_SIGNING_CERT_SHA256 }}
         run: |
           APK_PATH="app/build/outputs/apk/release/app-release.apk"
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort | tail -n 1)
           "$APKSIGNER" verify --verbose --print-certs "$APK_PATH"
-          if [ -n "$ANDROID_SIGNING_CERT_SHA256" ]; then
-            python3 -c "import os, re, subprocess; from scripts.release.release_manager import find_sdk_tool, normalize_sha256; out = subprocess.check_output([find_sdk_tool('apksigner'), 'verify', '--verbose', '--print-certs', 'app/build/outputs/apk/release/app-release.apk'], text=True); m = re.search(r'certificate SHA-256 digest:\s*([0-9a-fA-F:]+)', out); assert m; a = normalize_sha256(m.group(1)); e = normalize_sha256(os.environ['ANDROID_SIGNING_CERT_SHA256']); assert a == e, f'{a} != {e}'; print('CI cert verified:', a)"
-          fi
+          python3 -c "import os, re, subprocess, sys; from scripts.release.release_manager import KNOWN_DEBUG_CERT_SHA256, find_sdk_tool, normalize_sha256; out = subprocess.check_output([find_sdk_tool('apksigner'), 'verify', '--verbose', '--print-certs', 'app/build/outputs/apk/release/app-release.apk'], text=True); m = re.search(r'certificate SHA-256 digest:\s*([0-9a-fA-F:]+)', out); sys.exit('ERROR: No signing certificate digest found.') if not m else None; actual = normalize_sha256(m.group(1)); sys.exit('ERROR: DEBUG-SIGNED APK REJECTED in CI release build.') if actual == KNOWN_DEBUG_CERT_SHA256 or 'CN=Android Debug' in out else None; raw_exp = os.environ.get('ANDROID_SIGNING_CERT_SHA256', '').strip(); expected = normalize_sha256(raw_exp); sys.exit('ERROR: ANDROID_SIGNING_CERT_SHA256 is malformed (expected 64 hex chars).') if (raw_exp and not expected) else None; sys.exit('ERROR: APK signing certificate does not match trusted ANDROID_SIGNING_CERT_SHA256.') if (expected and actual != expected) else None; print('CI signing certificate verified against trusted fingerprint.' if expected else 'CI non-debug APK signature verified (ANDROID_SIGNING_CERT_SHA256 not configured).')"
 
       - name: Cleanup Keystore File
         if: always()
