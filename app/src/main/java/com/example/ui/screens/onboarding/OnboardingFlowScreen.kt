@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,16 +24,20 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.DeveloperBoard
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,9 +47,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.TextUnitType
 import androidx.compose.ui.unit.dp
 import com.example.permissions.DeviceCompatibilityReport
 import com.example.permissions.OnboardingStep
@@ -54,6 +63,9 @@ import com.example.permissions.PermissionItemState
 import com.example.permissions.ReadinessSnapshot
 import com.example.ui.components.ChamferPanel
 import com.example.ui.components.DataRow
+import com.example.ui.components.DoomAmbientBackdrop
+import com.example.ui.components.DoomPrimaryButton
+import com.example.ui.components.DoomSecondaryButton
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalDoomPalette
 import kotlinx.coroutines.delay
@@ -75,7 +87,6 @@ fun OnboardingFlowScreen(
     onCloseReopenedCenter: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val pal = LocalDoomPalette.current
     var pendingRuntimeId by remember { mutableStateOf<PermissionId?>(null) }
 
     val runtimeLauncher = rememberLauncherForActivityResult(
@@ -115,103 +126,104 @@ fun OnboardingFlowScreen(
         }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(pal.bg)
-            .windowInsetsPadding(WindowInsets.safeDrawing),
-        contentAlignment = Alignment.TopCenter
-    ) {
-        Column(
+    DoomAmbientBackdrop(modifier = modifier) {
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 680.dp)
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .windowInsetsPadding(WindowInsets.safeDrawing),
+            contentAlignment = Alignment.TopCenter
         ) {
-            if (isReopenedCenter) {
-                StepProgressHeader(
-                    step = OnboardingStep.PERMISSIONS,
-                    titleOverride = "PERMISSION CENTER",
-                    codeOverride = "LIVE AUDIT",
-                    onClose = onCloseReopenedCenter
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                UnifiedPermissionCenterBody(
-                    compatibility = compatibility,
-                    permissions = permissions,
-                    readiness = readiness,
-                    onAction = handlePermissionAction,
-                    onRefreshAudit = onRefreshAudit,
-                    modifier = Modifier.weight(1f)
-                )
-            } else {
-                when (step) {
-                    OnboardingStep.SPLASH -> {
-                        SplashOnboardingStep(
-                            onAutoAdvance = { onStepChanged(OnboardingStep.COMPATIBILITY) },
-                            onContinue = { onStepChanged(OnboardingStep.COMPATIBILITY) }
-                        )
-                    }
-                    else -> {
-                        StepProgressHeader(step = step)
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                            when (step) {
-                                OnboardingStep.COMPATIBILITY -> CompatibilityStep(
-                                    compatibility = compatibility,
-                                    onRefresh = onRefreshAudit
-                                )
-                                OnboardingStep.PERMISSIONS -> CorePermissionsStep(
-                                    permissions = permissions.filter {
-                                        it.id in setOf(
-                                            PermissionId.RECORD_AUDIO,
-                                            PermissionId.INTERNET,
-                                            PermissionId.FOREGROUND_SERVICE,
-                                            PermissionId.FOREGROUND_SERVICE_MICROPHONE
-                                        )
-                                    },
-                                    onAction = handlePermissionAction
-                                )
-                                OnboardingStep.INTEGRATIONS -> OptionalIntegrationsStep(
-                                    permissions = permissions.filter {
-                                        it.id in setOf(
-                                            PermissionId.POST_NOTIFICATIONS,
-                                            PermissionId.READ_CONTACTS,
-                                            PermissionId.ACCESSIBILITY_SERVICE,
-                                            PermissionId.BATTERY_OPTIMIZATION,
-                                            PermissionId.DEVICE_ADMIN
-                                        )
-                                    },
-                                    onAction = handlePermissionAction
-                                )
-                                OnboardingStep.READINESS -> ReadinessStep(
-                                    readiness = readiness,
-                                    onRefresh = onRefreshAudit,
-                                    onGrantMic = {
-                                        val micItem = permissions.firstOrNull { it.id == PermissionId.RECORD_AUDIO }
-                                        if (micItem != null) {
-                                            handlePermissionAction(micItem)
-                                        } else {
-                                            pendingRuntimeId = PermissionId.RECORD_AUDIO
-                                            runtimeLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                        }
-                                    },
-                                    onAcknowledgeTextOnly = onAcknowledgeTextOnly
-                                )
-                                OnboardingStep.SPLASH -> Unit
-                            }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 680.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                if (isReopenedCenter) {
+                    StepProgressHeader(
+                        step = OnboardingStep.PERMISSIONS,
+                        titleOverride = "PERMISSION CENTER",
+                        codeOverride = "LIVE AUDIT",
+                        onClose = onCloseReopenedCenter
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    UnifiedPermissionCenterBody(
+                        compatibility = compatibility,
+                        permissions = permissions,
+                        readiness = readiness,
+                        onAction = handlePermissionAction,
+                        onRefreshAudit = onRefreshAudit,
+                        modifier = Modifier.weight(1f)
+                    )
+                } else {
+                    when (step) {
+                        OnboardingStep.SPLASH -> {
+                            SplashOnboardingStep(
+                                onAutoAdvance = { onStepChanged(OnboardingStep.COMPATIBILITY) },
+                                onContinue = { onStepChanged(OnboardingStep.COMPATIBILITY) }
+                            )
                         }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        OnboardingFooterBar(
-                            step = step,
-                            readiness = readiness,
-                            onBack = { onStepChanged(OnboardingStep.fromIndex(step.index - 1)) },
-                            onNext = {
-                                if (step == OnboardingStep.INTEGRATIONS) onMarkIntegrationsReviewed()
-                                onStepChanged(OnboardingStep.fromIndex(step.index + 1))
-                            },
-                            onFinish = onCompleteOnboarding
-                        )
+                        else -> {
+                            StepProgressHeader(step = step)
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                when (step) {
+                                    OnboardingStep.COMPATIBILITY -> CompatibilityStep(
+                                        compatibility = compatibility,
+                                        onRefresh = onRefreshAudit
+                                    )
+                                    OnboardingStep.PERMISSIONS -> CorePermissionsStep(
+                                        permissions = permissions.filter {
+                                            it.id in setOf(
+                                                PermissionId.RECORD_AUDIO,
+                                                PermissionId.INTERNET,
+                                                PermissionId.FOREGROUND_SERVICE,
+                                                PermissionId.FOREGROUND_SERVICE_MICROPHONE
+                                            )
+                                        },
+                                        onAction = handlePermissionAction
+                                    )
+                                    OnboardingStep.INTEGRATIONS -> OptionalIntegrationsStep(
+                                        permissions = permissions.filter {
+                                            it.id in setOf(
+                                                PermissionId.POST_NOTIFICATIONS,
+                                                PermissionId.READ_CONTACTS,
+                                                PermissionId.ACCESSIBILITY_SERVICE,
+                                                PermissionId.BATTERY_OPTIMIZATION,
+                                                PermissionId.DEVICE_ADMIN
+                                            )
+                                        },
+                                        onAction = handlePermissionAction
+                                    )
+                                    OnboardingStep.READINESS -> ReadinessStep(
+                                        readiness = readiness,
+                                        onRefresh = onRefreshAudit,
+                                        onGrantMic = {
+                                            val micItem = permissions.firstOrNull { it.id == PermissionId.RECORD_AUDIO }
+                                            if (micItem != null) {
+                                                handlePermissionAction(micItem)
+                                            } else {
+                                                pendingRuntimeId = PermissionId.RECORD_AUDIO
+                                                runtimeLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                            }
+                                        },
+                                        onAcknowledgeTextOnly = onAcknowledgeTextOnly
+                                    )
+                                    OnboardingStep.SPLASH -> Unit
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(12.dp))
+                            OnboardingFooterBar(
+                                step = step,
+                                readiness = readiness,
+                                onBack = { onStepChanged(OnboardingStep.fromIndex(step.index - 1)) },
+                                onNext = {
+                                    if (step == OnboardingStep.INTEGRATIONS) onMarkIntegrationsReviewed()
+                                    onStepChanged(OnboardingStep.fromIndex(step.index + 1))
+                                },
+                                onFinish = onCompleteOnboarding
+                            )
+                        }
                     }
                 }
             }
@@ -235,13 +247,13 @@ private fun SplashOnboardingStep(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         DoomSplashEmblem()
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(22.dp))
         Text(
             text = "DOCTOR DOOM",
             style = MaterialTheme.typography.headlineMedium,
             color = pal.white,
             fontWeight = FontWeight.Bold,
-            letterSpacing = androidx.compose.ui.unit.TextUnit(3f, androidx.compose.ui.unit.TextUnitType.Sp)
+            letterSpacing = TextUnit(4f, TextUnitType.Sp)
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
@@ -253,26 +265,29 @@ private fun SplashOnboardingStep(
         )
         Spacer(modifier = Modifier.height(28.dp))
         LinearProgressIndicator(
-            modifier = Modifier.widthIn(max = 260.dp).fillMaxWidth().height(3.dp),
+            modifier = Modifier
+                .widthIn(max = 260.dp)
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(50)),
             color = pal.pri,
-            trackColor = pal.border
+            trackColor = pal.barBg,
+            strokeCap = StrokeCap.Round
         )
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(14.dp))
         Text(
             text = "Inspecting Android runtime, architecture, permissions, and local engines…",
             style = MaterialTheme.typography.bodySmall,
             color = pal.textDim,
             textAlign = TextAlign.Center
         )
-        Spacer(modifier = Modifier.height(32.dp))
-        OutlinedButton(
+        Spacer(modifier = Modifier.height(34.dp))
+        DoomSecondaryButton(
+            text = "BEGIN AUDIT",
+            icon = Icons.AutoMirrored.Filled.ArrowForward,
             onClick = onContinue,
-            modifier = Modifier
-                .heightIn(min = 48.dp)
-                .testTag("onboarding_splash_continue")
-        ) {
-            Text("BEGIN AUDIT", color = pal.pri, fontWeight = FontWeight.SemiBold)
-        }
+            modifier = Modifier.testTag("onboarding_splash_continue")
+        )
     }
 }
 
@@ -291,22 +306,24 @@ private fun CompatibilityStep(
             ChamferPanel(
                 title = "DEVICE PROFILE",
                 code = compatibility?.androidVersionLabel?.uppercase() ?: "SCANNING",
+                headerIcon = Icons.Default.DeveloperBoard,
+                accent = if (compatibility?.coreCompatible == false) pal.red else pal.pri,
                 headerAction = {
-                    OutlinedButton(
+                    DoomSecondaryButton(
+                        text = "SCAN",
+                        icon = Icons.Default.Refresh,
                         onClick = onRefresh,
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("compat_refresh_button")
-                    ) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Re-scan device", tint = pal.pri)
-                    }
+                        modifier = Modifier.testTag("compat_refresh_button")
+                    )
                 }
             ) {
                 if (compatibility == null) {
                     Text("Running device inspection…", style = MaterialTheme.typography.bodySmall, color = pal.textDim)
                 } else {
-                    DataRow("MODEL", compatibility.deviceModel)
-                    DataRow("PLATFORM", "${compatibility.androidVersionLabel} (API ${compatibility.sdkInt})")
-                    DataRow("ABIs", compatibility.supportedAbis.joinToString(", ").ifBlank { "unknown" })
-                    DataRow("MEMORY", if (compatibility.totalRamMb > 0) "${compatibility.totalRamMb} MB" else "Unavailable")
+                    DataRow("MODEL", compatibility.deviceModel, showDivider = true)
+                    DataRow("PLATFORM", "${compatibility.androidVersionLabel} (API ${compatibility.sdkInt})", showDivider = true)
+                    DataRow("ABIs", compatibility.supportedAbis.joinToString(", ").ifBlank { "unknown" }, showDivider = true)
+                    DataRow("MEMORY", if (compatibility.totalRamMb > 0) "${compatibility.totalRamMb} MB" else "Unavailable", showDivider = true)
                     DataRow(
                         "CORE STATUS",
                         if (compatibility.coreCompatible) "COMPATIBLE" else "INCOMPATIBLE",
@@ -317,19 +334,29 @@ private fun CompatibilityStep(
         }
         if (compatibility != null) {
             item {
-                ChamferPanel(title = "COMPONENT INITIALIZATION", code = "${compatibility.components.count { it.available }}/${compatibility.components.size}") {
+                ChamferPanel(
+                    title = "COMPONENT INITIALIZATION",
+                    code = "${compatibility.components.count { it.available }}/${compatibility.components.size}",
+                    headerIcon = Icons.Default.Build,
+                    accent = pal.pri
+                ) {
                     compatibility.components.forEach { check ->
                         ComponentCheckRow(check = check)
                     }
                 }
             }
             item {
-                ChamferPanel(title = "ANDROID API POLICY NOTES", code = "API ${compatibility.sdkInt}") {
+                ChamferPanel(
+                    title = "ANDROID API POLICY NOTES",
+                    code = "API ${compatibility.sdkInt}",
+                    headerIcon = Icons.Default.Policy,
+                    accent = pal.acc2
+                ) {
                     compatibility.apiNotes.forEach { note ->
                         Text(
                             text = "• $note",
                             style = MaterialTheme.typography.bodySmall,
-                            color = pal.text,
+                            color = pal.textMed,
                             modifier = Modifier.padding(vertical = 3.dp)
                         )
                     }
@@ -354,7 +381,13 @@ private fun CorePermissionsStep(
             Text(
                 text = "DOOM requests only the permissions it actually uses. Microphone is required for voice commands; Android install-time permissions are listed for transparency.",
                 style = MaterialTheme.typography.bodySmall,
-                color = pal.textDim
+                color = pal.textMed,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(pal.obsidianVoid.copy(alpha = 0.7f))
+                    .border(1.dp, pal.border, RoundedCornerShape(10.dp))
+                    .padding(12.dp)
             )
         }
         items(permissions, key = { it.id.name }) { item ->
@@ -378,7 +411,13 @@ private fun OptionalIntegrationsStep(
             Text(
                 text = "All integrations below are optional. You can skip any of them and configure them later inside Controls → Permission Center.",
                 style = MaterialTheme.typography.bodySmall,
-                color = pal.textDim
+                color = pal.textMed,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(pal.obsidianVoid.copy(alpha = 0.7f))
+                    .border(1.dp, pal.border, RoundedCornerShape(10.dp))
+                    .padding(12.dp)
             )
         }
         items(permissions, key = { it.id.name }) { item ->
@@ -401,16 +440,19 @@ private fun ReadinessStep(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
+            val isReady = readiness?.canEnterMainApp == true
             ChamferPanel(
                 title = "SYSTEM READINESS MATRIX",
-                code = if (readiness?.canEnterMainApp == true) "READY" else "ACTION REQUIRED",
+                code = if (isReady) "READY" else "ACTION REQUIRED",
+                headerIcon = Icons.Default.VerifiedUser,
+                accent = if (isReady) pal.green else pal.acc2,
                 headerAction = {
-                    OutlinedButton(
+                    DoomSecondaryButton(
+                        text = "CHECK",
+                        icon = Icons.Default.Refresh,
                         onClick = onRefresh,
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("readiness_refresh_button")
-                    ) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Re-verify readiness", tint = pal.pri)
-                    }
+                        modifier = Modifier.testTag("readiness_refresh_button")
+                    )
                 }
             ) {
                 if (readiness == null) {
@@ -447,7 +489,12 @@ private fun ReadinessStep(
 
         if (readiness != null && readiness.blockingReasons.isNotEmpty()) {
             item {
-                ChamferPanel(title = "REQUIRED PREREQUISITES", code = "PENDING") {
+                ChamferPanel(
+                    title = "REQUIRED PREREQUISITES",
+                    code = "PENDING",
+                    headerIcon = Icons.Default.Warning,
+                    accent = pal.red
+                ) {
                     readiness.blockingReasons.forEach { reason ->
                         Text(
                             text = "• $reason",
@@ -456,22 +503,25 @@ private fun ReadinessStep(
                             modifier = Modifier.padding(vertical = 3.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Button(
+                    Spacer(modifier = Modifier.height(12.dp))
+                    DoomPrimaryButton(
+                        text = "ALLOW MICROPHONE",
+                        icon = Icons.Default.Mic,
                         onClick = onGrantMic,
-                        colors = ButtonDefaults.buttonColors(containerColor = pal.pri, contentColor = pal.dark),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("readiness_grant_mic_button")
-                    ) {
-                        Text("ALLOW MICROPHONE", fontWeight = FontWeight.Bold)
-                    }
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("readiness_grant_mic_button")
+                    )
                     if (readiness.coreAssistantReady) {
                         Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedButton(
+                        DoomSecondaryButton(
+                            text = "CONTINUE IN TEXT-ONLY MODE",
+                            accent = pal.acc2,
                             onClick = onAcknowledgeTextOnly,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("continue_text_only_button")
-                        ) {
-                            Text("CONTINUE IN TEXT-ONLY MODE", color = pal.acc2, fontWeight = FontWeight.SemiBold)
-                        }
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("continue_text_only_button")
+                        )
                     }
                 }
             }
@@ -479,7 +529,12 @@ private fun ReadinessStep(
 
         if (readiness != null && readiness.optionalWarnings.isNotEmpty()) {
             item {
-                ChamferPanel(title = "CAPABILITY NOTES & WARNINGS", code = "${readiness.optionalWarnings.size}") {
+                ChamferPanel(
+                    title = "CAPABILITY NOTES & WARNINGS",
+                    code = "${readiness.optionalWarnings.size}",
+                    headerIcon = Icons.Default.Policy,
+                    accent = pal.acc2
+                ) {
                     readiness.optionalWarnings.forEach { warn ->
                         Text(
                             text = "• $warn",
@@ -513,15 +568,15 @@ private fun UnifiedPermissionCenterBody(
             ChamferPanel(
                 title = "LIVE READINESS",
                 code = compatibility?.let { "API ${it.sdkInt}" } ?: "CHECK",
+                headerIcon = Icons.Default.VerifiedUser,
+                accent = pal.pri,
                 headerAction = {
-                    OutlinedButton(
+                    DoomSecondaryButton(
+                        text = "RE-VERIFY",
+                        icon = Icons.Default.Refresh,
                         onClick = onRefreshAudit,
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("center_refresh_button")
-                    ) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Re-verify permissions", tint = pal.pri)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("RE-VERIFY", style = MaterialTheme.typography.labelSmall, color = pal.pri)
-                    }
+                        modifier = Modifier.testTag("center_refresh_button")
+                    )
                 }
             ) {
                 if (readiness != null) {
@@ -547,58 +602,48 @@ private fun OnboardingFooterBar(
     onFinish: () -> Unit
 ) {
     val pal = LocalDoomPalette.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        OutlinedButton(
-            onClick = onBack,
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Box(
             modifier = Modifier
-                .weight(0.4f)
-                .heightIn(min = 48.dp)
-                .testTag("onboarding_back_button")
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(pal.border.copy(alpha = 0.7f))
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = pal.text)
-            Spacer(modifier = Modifier.width(4.dp))
-            Text("BACK", color = pal.text)
-        }
-        if (step == OnboardingStep.READINESS) {
-            val canEnter = readiness?.canEnterMainApp == true
-            Button(
-                onClick = onFinish,
-                enabled = canEnter,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = pal.pri,
-                    contentColor = pal.dark,
-                    disabledContainerColor = pal.border,
-                    disabledContentColor = pal.textDim
-                ),
+            DoomSecondaryButton(
+                text = "BACK",
+                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                accent = pal.textMed,
+                onClick = onBack,
                 modifier = Modifier
-                    .weight(0.6f)
+                    .weight(0.4f)
                     .heightIn(min = 48.dp)
-                    .testTag("enter_doom_button")
-            ) {
-                Text("ENTER DOOM", fontWeight = FontWeight.Bold)
-            }
-        } else {
-            Button(
-                onClick = onNext,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = pal.pri,
-                    contentColor = pal.dark
-                ),
-                modifier = Modifier
-                    .weight(0.6f)
-                    .heightIn(min = 48.dp)
-                    .testTag("onboarding_next_button")
-            ) {
-                Text(
-                    text = if (step == OnboardingStep.INTEGRATIONS) "VERIFY" else "CONTINUE",
-                    fontWeight = FontWeight.Bold
+                    .testTag("onboarding_back_button")
+            )
+            if (step == OnboardingStep.READINESS) {
+                val canEnter = readiness?.canEnterMainApp == true
+                DoomPrimaryButton(
+                    text = "ENTER DOOM",
+                    enabled = canEnter,
+                    onClick = onFinish,
+                    modifier = Modifier
+                        .weight(0.6f)
+                        .testTag("enter_doom_button")
                 )
-                Spacer(modifier = Modifier.width(4.dp))
-                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null)
+            } else {
+                DoomPrimaryButton(
+                    text = if (step == OnboardingStep.INTEGRATIONS) "VERIFY" else "CONTINUE",
+                    icon = Icons.AutoMirrored.Filled.ArrowForward,
+                    onClick = onNext,
+                    modifier = Modifier
+                        .weight(0.6f)
+                        .testTag("onboarding_next_button")
+                )
             }
         }
     }

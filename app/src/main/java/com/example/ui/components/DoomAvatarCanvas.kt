@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -8,7 +9,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -35,10 +35,11 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Centerpiece of the Doctor Doom HUD (ported from gui/hud.py).
- * Renders the perspective grid atmosphere, bokeh, orbital ticks, and either:
- * - "face": authentic hooded Doctor Doom mask sprites with live audio lip-sync crossfading
- * - "reactor": rotating multi-ring emerald & brass arc core
+ * Centerpiece of the DOOM AI Command HUD.
+ * Combines cinematic obsidian atmosphere, precision metallic orbital bezels, controlled cyan bloom,
+ * and either:
+ * - "face": authentic hooded DOOM mask with live audio-driven lip-sync crossfading
+ * - "reactor": swirling electric-cyan vortex core inspired by the DOOM identity emblem
  */
 @Composable
 fun DoomAvatarCanvas(
@@ -48,31 +49,32 @@ fun DoomAvatarCanvas(
     modifier: Modifier = Modifier
 ) {
     val pal = LocalDoomPalette.current
-    val accent = stateAccentColor(mode)
+    val targetAccent = stateAccentColor(mode)
+    val accent by animateColorAsState(targetAccent, tween(280), label = "hudAccent")
 
     val transition = rememberInfiniteTransition(label = "doomHud")
     val spinSlow by transition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(22000, easing = LinearEasing), RepeatMode.Restart),
+        animationSpec = infiniteRepeatable(tween(26000, easing = LinearEasing), RepeatMode.Restart),
         label = "spinSlow"
     )
     val spinMed by transition.animateFloat(
         initialValue = 360f,
         targetValue = 0f,
-        animationSpec = infiniteRepeatable(tween(11000, easing = LinearEasing), RepeatMode.Restart),
+        animationSpec = infiniteRepeatable(tween(13000, easing = LinearEasing), RepeatMode.Restart),
         label = "spinMed"
     )
     val breath by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(2800, easing = LinearEasing), RepeatMode.Reverse),
+        animationSpec = infiniteRepeatable(tween(3000, easing = LinearEasing), RepeatMode.Reverse),
         label = "breath"
     )
     val wavePhase by transition.animateFloat(
         initialValue = 0f,
         targetValue = 6.283f,
-        animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Restart),
+        animationSpec = infiniteRepeatable(tween(1850, easing = LinearEasing), RepeatMode.Restart),
         label = "wavePhase"
     )
 
@@ -81,23 +83,28 @@ fun DoomAvatarCanvas(
         contentAlignment = Alignment.Center
     ) {
         val minSide = if (maxWidth < maxHeight) maxWidth else maxHeight
-        val centerSize = (minSide * 0.84f).coerceAtLeast(180.dp)
+        val centerSize = (minSide * 0.82f).coerceAtLeast(164.dp)
 
-        // Atmosphere, perspective workshop floor grid & orbital HUD reticle
+        // Cinematic obsidian atmosphere, horizon grid, and precision orbital HUD bezel
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
             val cx = w / 2f
-            val cy = h * 0.46f
+            val cy = h * 0.45f
+            val ringR = centerSize.toPx() * 0.52f
 
-            // Ambient radial glow behind mask / core
-            val glowRadius = (maxOf(w, h) * 0.56f) * (0.94f + 0.08f * breath + amplitude * 0.14f)
-            drawRect(color = pal.bg)
+            // Volumetric radial glow behind centerpiece
+            val glowRadius = (maxOf(w, h) * 0.58f) * (0.94f + 0.08f * breath + amplitude * 0.14f)
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(pal.obsidianVoid, pal.bg, Color(0xFF04070C))
+                )
+            )
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        accent.copy(alpha = 0.19f + amplitude * 0.14f),
-                        accent.copy(alpha = 0.05f),
+                        accent.copy(alpha = 0.22f + amplitude * 0.16f),
+                        accent.copy(alpha = 0.07f),
                         Color.Transparent
                     ),
                     center = Offset(cx, cy),
@@ -107,161 +114,205 @@ fun DoomAvatarCanvas(
                 center = Offset(cx, cy)
             )
 
-            // Perspective workshop floor grid (gui/hud.py:_make_grid)
-            val horizonY = h * 0.72f
-            val vanishY = h * 0.52f
-            for (i in -8..8) {
-                val bottomX = cx + i * w * 0.14f
-                val topX = cx + (bottomX - cx) * 0.22f
-                val alpha = (0.13f * (1f - kotlin.math.abs(i) / 10f)).coerceAtLeast(0.02f)
+            // Refined perspective floor plane
+            val horizonY = h * 0.74f
+            for (i in -6..6) {
+                val bottomX = cx + i * w * 0.16f
+                val topX = cx + (bottomX - cx) * 0.24f
+                val alpha = (0.11f * (1f - kotlin.math.abs(i) / 7.5f)).coerceAtLeast(0.015f)
                 drawLine(
                     color = accent.copy(alpha = alpha),
                     start = Offset(topX, horizonY),
                     end = Offset(bottomX, h),
-                    strokeWidth = 1.dp.toPx()
+                    strokeWidth = 0.9.dp.toPx()
                 )
             }
-            for (row in 0..5) {
-                val t = row / 5f
+            for (row in 0..4) {
+                val t = row / 4f
                 val y = horizonY + (h - horizonY) * (t * t)
                 drawLine(
-                    color = accent.copy(alpha = 0.04f + 0.07f * t),
+                    color = accent.copy(alpha = 0.03f + 0.06f * t),
                     start = Offset(0f, y),
                     end = Offset(w, y),
-                    strokeWidth = 1.dp.toPx()
+                    strokeWidth = 0.9.dp.toPx()
                 )
             }
-            // Subtle horizon rail
             drawLine(
                 brush = Brush.horizontalGradient(
-                    listOf(Color.Transparent, accent.copy(alpha = 0.22f), pal.acc2.copy(alpha = 0.16f), Color.Transparent)
+                    listOf(Color.Transparent, accent.copy(alpha = 0.26f), pal.acc2.copy(alpha = 0.14f), Color.Transparent)
                 ),
                 start = Offset(0f, horizonY),
                 end = Offset(w, horizonY),
-                strokeWidth = 1.2.dp.toPx()
+                strokeWidth = 1.dp.toPx()
             )
-            // Soft bokeh dots near upper wings
-            val bokeh = listOf(
-                Offset(w * 0.14f, vanishY * 0.45f) to 18.dp.toPx(),
-                Offset(w * 0.86f, vanishY * 0.55f) to 22.dp.toPx(),
-                Offset(w * 0.22f, h * 0.68f) to 12.dp.toPx(),
-                Offset(w * 0.80f, h * 0.64f) to 14.dp.toPx()
-            )
-            bokeh.forEachIndexed { idx, (pos, r) ->
-                val tint = if (idx % 2 == 0) accent else pal.acc2
-                drawCircle(color = tint.copy(alpha = 0.04f + 0.02f * breath), radius = r, center = pos)
-            }
 
-            // Corner HUD targeting brackets
-            val brLen = 18.dp.toPx()
+            // Minimalist optical corner ticks
+            val brLen = 14.dp.toPx()
             val pad = 12.dp.toPx()
-            val brCol = accent.copy(alpha = 0.50f)
-            val brW = 1.5.dp.toPx()
-            // TL
+            val brCol = pal.edgeLight.copy(alpha = 0.30f)
+            val brW = 1.2.dp.toPx()
             drawLine(brCol, Offset(pad, pad), Offset(pad + brLen, pad), brW)
             drawLine(brCol, Offset(pad, pad), Offset(pad, pad + brLen), brW)
-            // TR
             drawLine(brCol, Offset(w - pad, pad), Offset(w - pad - brLen, pad), brW)
             drawLine(brCol, Offset(w - pad, pad), Offset(w - pad, pad + brLen), brW)
-            // BL
             drawLine(brCol, Offset(pad, h - pad), Offset(pad + brLen, h - pad), brW)
             drawLine(brCol, Offset(pad, h - pad), Offset(pad, h - pad - brLen), brW)
-            // BR
             drawLine(brCol, Offset(w - pad, h - pad), Offset(w - pad - brLen, h - pad), brW)
             drawLine(brCol, Offset(w - pad, h - pad), Offset(w - pad, h - pad - brLen), brW)
 
-            // Outer rotating reticle ring framing both FACE and REACTOR modes
-            val ringR = (centerSize.toPx() * 0.52f)
+            // Outer recessed metallic halo track
+            drawCircle(
+                color = pal.border.copy(alpha = 0.42f),
+                radius = ringR,
+                center = Offset(cx, cy),
+                style = Stroke(width = 1.dp.toPx())
+            )
+
+            // Outer counter-rotating precision orbital arcs
             rotate(degrees = spinSlow, pivot = Offset(cx, cy)) {
                 drawArc(
-                    color = accent.copy(alpha = 0.35f),
-                    startAngle = 15f,
-                    sweepAngle = 70f,
+                    color = accent.copy(alpha = 0.72f),
+                    startAngle = 18f,
+                    sweepAngle = 72f,
                     useCenter = false,
                     topLeft = Offset(cx - ringR, cy - ringR),
                     size = Size(ringR * 2f, ringR * 2f),
-                    style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round)
+                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
                 )
                 drawArc(
-                    color = pal.acc2.copy(alpha = 0.32f),
-                    startAngle = 195f,
-                    sweepAngle = 60f,
+                    color = pal.acc2.copy(alpha = 0.48f),
+                    startAngle = 198f,
+                    sweepAngle = 62f,
                     useCenter = false,
                     topLeft = Offset(cx - ringR, cy - ringR),
                     size = Size(ringR * 2f, ringR * 2f),
-                    style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round)
+                    style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
                 )
+                // Cardinal telemetry ticks
+                for (i in 0 until 24) {
+                    val a = (i * 15.0) * PI / 180.0
+                    val inner = ringR - if (i % 6 == 0) 6.dp.toPx() else 3.dp.toPx()
+                    drawLine(
+                        color = if (i % 6 == 0) accent.copy(alpha = 0.6f) else pal.borderB.copy(alpha = 0.45f),
+                        start = Offset(cx + (inner * cos(a)).toFloat(), cy + (inner * sin(a)).toFloat()),
+                        end = Offset(cx + (ringR * cos(a)).toFloat(), cy + (ringR * sin(a)).toFloat()),
+                        strokeWidth = if (i % 6 == 0) 1.5.dp.toPx() else 0.9.dp.toPx()
+                    )
+                }
             }
+
             if (hudStyle == "reactor") {
-                val r2 = ringR * 0.78f
-                val r3 = ringR * 0.52f
-                val rCore = ringR * (0.24f + amplitude * 0.11f + breath * 0.04f)
+                // Iconic swirling electric-cyan vortex inspired by the DOOM logo core
+                val r2 = ringR * 0.80f
+                val r3 = ringR * 0.56f
+                val rCore = ringR * (0.24f + amplitude * 0.12f + breath * 0.045f)
+
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(accent.copy(alpha = 0.25f), pal.obsidianVoid.copy(alpha = 0.88f), Color.Transparent),
+                        center = Offset(cx, cy),
+                        radius = ringR * 0.96f
+                    ),
+                    radius = ringR * 0.96f,
+                    center = Offset(cx, cy)
+                )
+
                 rotate(degrees = spinMed, pivot = Offset(cx, cy)) {
                     for (i in 0 until 12) {
                         val a = (i * 30.0) * PI / 180.0
-                        val outer = r2 + if (i % 3 == 0) 9.dp.toPx() else 4.dp.toPx()
+                        val outer = r2 + if (i % 3 == 0) 8.dp.toPx() else 4.dp.toPx()
                         drawLine(
-                            color = if (i % 3 == 0) pal.acc2.copy(alpha = 0.85f) else accent.copy(alpha = 0.55f),
+                            color = if (i % 3 == 0) pal.white.copy(alpha = 0.72f) else accent.copy(alpha = 0.5f),
                             start = Offset(cx + (r2 * 0.90f * cos(a)).toFloat(), cy + (r2 * 0.90f * sin(a)).toFloat()),
                             end = Offset(cx + (outer * cos(a)).toFloat(), cy + (outer * sin(a)).toFloat()),
-                            strokeWidth = if (i % 3 == 0) 2.2.dp.toPx() else 1.2.dp.toPx()
+                            strokeWidth = if (i % 3 == 0) 2.dp.toPx() else 1.1.dp.toPx()
                         )
                     }
                     drawCircle(
-                        color = accent.copy(alpha = 0.55f),
+                        color = accent.copy(alpha = 0.48f),
                         radius = r2,
                         center = Offset(cx, cy),
-                        style = Stroke(width = 2.dp.toPx())
+                        style = Stroke(width = 1.8.dp.toPx())
                     )
                 }
-                rotate(degrees = spinSlow * 1.6f, pivot = Offset(cx, cy)) {
+
+                // Luminous vortex energy ribbons
+                rotate(degrees = spinSlow * 2.2f, pivot = Offset(cx, cy)) {
+                    for (k in 0 until 3) {
+                        val start = k * 120f
+                        drawArc(
+                            color = accent.copy(alpha = 0.24f),
+                            startAngle = start,
+                            sweepAngle = 82f,
+                            useCenter = false,
+                            topLeft = Offset(cx - r3, cy - r3),
+                            size = Size(r3 * 2, r3 * 2),
+                            style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                        drawArc(
+                            color = if (k == 0) pal.white.copy(alpha = 0.88f) else accent,
+                            startAngle = start,
+                            sweepAngle = 76f,
+                            useCenter = false,
+                            topLeft = Offset(cx - r3, cy - r3),
+                            size = Size(r3 * 2, r3 * 2),
+                            style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                    }
+                }
+
+                rotate(degrees = spinMed * 1.8f, pivot = Offset(cx, cy)) {
+                    val rInner = r3 * 0.72f
                     drawArc(
-                        color = accent,
-                        startAngle = 0f,
-                        sweepAngle = 110f,
+                        color = pal.acc.copy(alpha = 0.82f),
+                        startAngle = 30f,
+                        sweepAngle = 95f,
                         useCenter = false,
-                        topLeft = Offset(cx - r3, cy - r3),
-                        size = Size(r3 * 2, r3 * 2),
-                        style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
+                        topLeft = Offset(cx - rInner, cy - rInner),
+                        size = Size(rInner * 2, rInner * 2),
+                        style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
                     )
                     drawArc(
-                        color = pal.acc2,
-                        startAngle = 180f,
-                        sweepAngle = 110f,
+                        color = pal.acc2.copy(alpha = 0.78f),
+                        startAngle = 210f,
+                        sweepAngle = 85f,
                         useCenter = false,
-                        topLeft = Offset(cx - r3, cy - r3),
-                        size = Size(r3 * 2, r3 * 2),
-                        style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
+                        topLeft = Offset(cx - rInner, cy - rInner),
+                        size = Size(rInner * 2, rInner * 2),
+                        style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
                     )
                 }
-                // Hex spokes
-                for (i in 0 until 6) {
-                    val a = (i * 60.0 + spinMed * 0.25) * PI / 180.0
-                    drawLine(
-                        color = accent.copy(alpha = 0.45f),
-                        start = Offset(cx + (rCore * cos(a)).toFloat(), cy + (rCore * sin(a)).toFloat()),
-                        end = Offset(cx + (r3 * 0.92f * cos(a)).toFloat(), cy + (r3 * 0.92f * sin(a)).toFloat()),
-                        strokeWidth = 1.6.dp.toPx()
-                    )
-                }
+
+                // Radiant center orb
                 drawCircle(
                     brush = Brush.radialGradient(
-                        listOf(pal.white, accent, accent.copy(alpha = 0.1f), Color.Transparent),
+                        listOf(pal.white, accent, accent.copy(alpha = 0.14f), Color.Transparent),
                         center = Offset(cx, cy),
-                        radius = rCore * 1.9f
+                        radius = rCore * 2.1f
                     ),
-                    radius = rCore * 1.9f,
+                    radius = rCore * 2.1f,
                     center = Offset(cx, cy)
                 )
                 drawCircle(
-                    color = pal.white.copy(alpha = 0.92f),
-                    radius = rCore * 0.56f,
+                    color = pal.white.copy(alpha = 0.94f),
+                    radius = rCore * 0.50f,
+                    center = Offset(cx, cy)
+                )
+            } else {
+                // Soft inner rim behind hooded mask sprites
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(accent.copy(alpha = 0.16f + amplitude * 0.10f), Color.Transparent),
+                        center = Offset(cx, cy),
+                        radius = ringR * 0.88f
+                    ),
+                    radius = ringR * 0.88f,
                     center = Offset(cx, cy)
                 )
             }
         }
 
-        // Authentic Doctor Doom hooded mask sprites with live audio-driven mouth animation
+        // Authentic hooded DOOM mask sprites with live audio-driven lip-sync crossfading
         if (hudStyle == "face") {
             val spriteRes = when {
                 mode != AssistantMode.SPEAKING -> R.drawable.doom_hooded
@@ -271,8 +322,8 @@ fun DoomAvatarCanvas(
                 amplitude > 0.16f -> R.drawable.doom_mouth_25
                 else -> R.drawable.doom_hooded
             }
-            val scale = 0.98f + breath * 0.022f + amplitude * 0.032f
-            val floatY = (breath - 0.5f) * 6f
+            val scale = 0.985f + breath * 0.020f + amplitude * 0.032f
+            val floatY = (breath - 0.5f) * 7f
             Image(
                 painter = painterResource(id = spriteRes),
                 contentDescription = "Doctor Doom animated hooded mask",
@@ -296,8 +347,8 @@ fun DoomAvatarCanvas(
             phase = wavePhase,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(horizontal = 28.dp, vertical = 14.dp)
-                .size(width = (minSide * 0.76f).coerceAtLeast(180.dp), height = 28.dp)
+                .padding(horizontal = 28.dp, vertical = 12.dp)
+                .size(width = (minSide * 0.78f).coerceAtLeast(180.dp), height = 28.dp)
         )
     }
 }

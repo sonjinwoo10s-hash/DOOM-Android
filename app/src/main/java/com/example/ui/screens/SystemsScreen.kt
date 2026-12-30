@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,19 +27,20 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Hearing
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -49,6 +51,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -63,8 +67,16 @@ import com.example.data.RoutineEntity
 import com.example.data.TaskEntity
 import com.example.ui.components.ChamferPanel
 import com.example.ui.components.DataRow
+import com.example.ui.components.DoomEmptyState
+import com.example.ui.components.DoomIconHalo
+import com.example.ui.components.DoomPrimaryButton
+import com.example.ui.components.DoomSecondaryButton
+import com.example.ui.components.DoomSegmentedControl
+import com.example.ui.components.DoomStatusBadge
 import com.example.ui.components.NetSparkline
 import com.example.ui.components.RingGauge
+import com.example.ui.components.doomSwitchColors
+import com.example.ui.components.doomTextFieldColors
 import com.example.ui.theme.LocalDoomPalette
 import com.example.voice.WakeMode
 import java.text.SimpleDateFormat
@@ -95,20 +107,21 @@ fun SystemsScreen(
 ) {
     val pal = LocalDoomPalette.current
     val context = LocalContext.current
-    var activeTab by rememberSaveable { mutableIntStateOf(0) } // 0=Plans, 1=Tasks, 2=Routines
+    var activeTab by rememberSaveable { mutableIntStateOf(0) }
     var showRoutineDialog by rememberSaveable { mutableStateOf(false) }
     var showTaskDialog by rememberSaveable { mutableStateOf(false) }
     var showAccessibilityDisclosure by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
-        containerColor = pal.bg,
+        containerColor = Color.Transparent,
         floatingActionButton = {
             if (activeTab == 1 || activeTab == 2) {
                 FloatingActionButton(
                     onClick = { if (activeTab == 2) showRoutineDialog = true else showTaskDialog = true },
                     containerColor = pal.pri,
                     contentColor = pal.dark,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.testTag(if (activeTab == 2) "add_routine_fab" else "add_task_fab")
                 ) {
                     Icon(Icons.Default.Add, contentDescription = "Add item")
@@ -118,11 +131,15 @@ fun SystemsScreen(
     ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(14.dp, 12.dp, 14.dp, 88.dp),
+            contentPadding = PaddingValues(14.dp, 12.dp, 14.dp, 96.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                ChamferPanel(title = "RUNTIME & RAM BUDGET", code = "${telemetry.appRamPssMb}/${telemetry.appRamBudgetMb}MB") {
+                ChamferPanel(
+                    title = "RUNTIME & RAM BUDGET",
+                    code = "${telemetry.appRamPssMb}/${telemetry.appRamBudgetMb}MB",
+                    headerIcon = Icons.Default.Memory
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly
@@ -139,7 +156,7 @@ fun SystemsScreen(
                             valueText = "${telemetry.cpuPercent.toInt()}%"
                         )
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly
@@ -157,124 +174,115 @@ fun SystemsScreen(
                             accent = if (telemetry.tempCelsius > 42f) pal.red else pal.acc2
                         )
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    DataRow("PEAK APP RAM", "${telemetry.appRamPeakMb} MB (budget ${telemetry.appRamBudgetMb} MB)", valueColor = pal.acc2)
-                    DataRow("JVM HEAP USED", "${telemetry.appRamHeapMb} MB")
+                    Spacer(modifier = Modifier.height(12.dp))
+                    DataRow("PEAK APP RAM", "${telemetry.appRamPeakMb} MB (budget ${telemetry.appRamBudgetMb} MB)", valueColor = pal.acc2, showDivider = true)
+                    DataRow("JVM HEAP USED", "${telemetry.appRamHeapMb} MB", showDivider = true)
                     DataRow("DEVICE MEMORY", "${telemetry.memUsedMb} / ${telemetry.memTotalMb} MB")
                 }
             }
 
-            // Device Automation & Wake Service Status
             item {
-                ChamferPanel(title = "ANDROID AUTOMATION & WAKE", code = if (accessibilityConnected) "READY" else "MANUAL") {
+                ChamferPanel(
+                    title = "AUTOMATION & WAKE ENGINE",
+                    code = if (accessibilityConnected) "READY" else "MANUAL",
+                    headerIcon = Icons.Default.AccessibilityNew
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.AccessibilityNew, contentDescription = null, tint = if (accessibilityConnected) pal.green else pal.acc2, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Accessibility Control", style = MaterialTheme.typography.bodyMedium, color = pal.white)
-                            }
-                            Text(
-                                text = if (accessibilityConnected) {
-                                    "Enabled for local UI reading, tapping, and WhatsApp compose."
-                                } else {
-                                    "Disabled. Required only for screen reading & hands-free tapping."
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = pal.textDim
+                        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                            DoomIconHalo(
+                                icon = Icons.Default.AccessibilityNew,
+                                color = if (accessibilityConnected) pal.green else pal.acc2
                             )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text("Accessibility Control", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = pal.white)
+                                Text(
+                                    text = if (accessibilityConnected) {
+                                        "Active for local UI reading, tapping & compose."
+                                    } else {
+                                        "Optional — enables hands-free UI tapping."
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = pal.textDim
+                                )
+                            }
                         }
                         Spacer(modifier = Modifier.width(8.dp))
-                        OutlinedButton(
+                        DoomSecondaryButton(
+                            text = if (accessibilityConnected) "MANAGE" else "ENABLE",
                             onClick = { showAccessibilityDisclosure = true },
                             modifier = Modifier.testTag("accessibility_settings_button")
-                        ) {
-                            Text(if (accessibilityConnected) "MANAGE" else "ENABLE", style = MaterialTheme.typography.labelSmall, color = pal.pri)
-                        }
+                        )
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                val iconColor = when (wakeMode) {
-                                    WakeMode.ACTIVE_LISTENING, WakeMode.STANDBY -> pal.green
-                                    WakeMode.MODEL_MISSING -> pal.red
-                                    WakeMode.PAUSED_FOR_TTS -> pal.pri
-                                    else -> pal.textDim
-                                }
-                                Icon(Icons.Default.Hearing, contentDescription = null, tint = iconColor, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Wake Service (${wakeMode.name})", style = MaterialTheme.typography.bodyMedium, color = pal.white)
+                        val wakeTint = when (wakeMode) {
+                            WakeMode.ACTIVE_LISTENING, WakeMode.STANDBY -> pal.green
+                            WakeMode.MODEL_MISSING -> pal.red
+                            WakeMode.PAUSED_FOR_TTS -> pal.pri
+                            else -> pal.textDim
+                        }
+                        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                            DoomIconHalo(icon = Icons.Default.Hearing, color = wakeTint)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text("Wake (${wakeMode.name})", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = pal.white, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = "Local LiteRT KWS standby (OEM savers may pause).",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = pal.textDim
+                                )
                             }
-                            Text(
-                                text = "Local LiteRT KWS standby (no SpeechRecognizer loop). Doze/OEM savers may limit background runtime.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = pal.textDim
-                            )
                         }
                         Spacer(modifier = Modifier.width(8.dp))
-                        OutlinedButton(onClick = onToggleWakeService) {
-                            Text(if (wakeServiceRunning) "STOP" else "START", style = MaterialTheme.typography.labelSmall, color = if (wakeServiceRunning) pal.red else pal.pri)
-                        }
+                        DoomSecondaryButton(
+                            text = if (wakeServiceRunning) "STOP" else "START",
+                            accent = if (wakeServiceRunning) pal.red else pal.pri,
+                            onClick = onToggleWakeService
+                        )
                     }
                 }
             }
 
             item {
-                ChamferPanel(title = stringResource(R.string.panel_network), code = telemetry.netFormatted) {
+                ChamferPanel(
+                    title = stringResource(R.string.panel_network),
+                    code = telemetry.netFormatted,
+                    headerIcon = Icons.Default.NetworkCheck
+                ) {
                     NetSparkline(samples = telemetry.netHistory)
                 }
             }
 
-            // Tab Switcher: Plans / Tasks / Routines
             item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(pal.panel2, RoundedCornerShape(4.dp))
-                        .border(1.dp, pal.border, RoundedCornerShape(4.dp))
-                ) {
-                    listOf(
+                DoomSegmentedControl(
+                    items = listOf(
                         "PLANS (${executionPlans.size})" to "tab_plans",
                         "TASKS (${tasks.size})" to "tab_tasks",
                         "ROUTINES (${routines.count { it.enabled }})" to "tab_routines"
-                    ).forEachIndexed { idx, (label, tag) ->
-                        val active = activeTab == idx
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .background(if (active) pal.priGhost else pal.panel2)
-                                .clickable { activeTab = idx }
-                                .padding(vertical = 12.dp)
-                                .testTag(tag),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (active) pal.pri else pal.textDim,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
+                    ),
+                    selectedIndex = activeTab,
+                    onSelect = { activeTab = it }
+                )
             }
 
             when (activeTab) {
                 0 -> {
                     if (executionPlans.isEmpty()) {
                         item {
-                            ChamferPanel {
-                                Text("No execution plans recorded yet. Issue a local or multi-step command on the HUD.", style = MaterialTheme.typography.bodyMedium, color = pal.textDim)
-                            }
+                            DoomEmptyState(
+                                icon = Icons.Default.History,
+                                title = "NO EXECUTION PLANS",
+                                message = "Issue a local or multi-step command on the HUD to inspect validated plans here."
+                            )
                         }
                     } else {
                         items(executionPlans, key = { it.id }) { plan ->
@@ -292,9 +300,11 @@ fun SystemsScreen(
                 1 -> {
                     if (tasks.isEmpty()) {
                         item {
-                            ChamferPanel {
-                                Text(stringResource(R.string.no_tasks_empty), style = MaterialTheme.typography.bodyMedium, color = pal.textDim)
-                            }
+                            DoomEmptyState(
+                                icon = Icons.Default.TaskAlt,
+                                title = "NO BACKGROUND TASKS",
+                                message = stringResource(R.string.no_tasks_empty)
+                            )
                         }
                     } else {
                         items(tasks, key = { it.id }) { task ->
@@ -313,9 +323,11 @@ fun SystemsScreen(
                 else -> {
                     if (routines.isEmpty()) {
                         item {
-                            ChamferPanel {
-                                Text(stringResource(R.string.no_routines_empty), style = MaterialTheme.typography.bodyMedium, color = pal.textDim)
-                            }
+                            DoomEmptyState(
+                                icon = Icons.Default.Schedule,
+                                title = "NO ROUTINES",
+                                message = stringResource(R.string.no_routines_empty)
+                            )
                         }
                     } else {
                         items(routines, key = { it.id }) { routine ->
@@ -336,6 +348,7 @@ fun SystemsScreen(
         AlertDialog(
             onDismissRequest = { showAccessibilityDisclosure = false },
             containerColor = pal.panel,
+            shape = RoundedCornerShape(18.dp),
             title = { Text("ACCESSIBILITY DISCLOSURE", style = MaterialTheme.typography.titleMedium, color = pal.white) },
             text = {
                 Text(
@@ -345,16 +358,18 @@ fun SystemsScreen(
                 )
             },
             confirmButton = {
-                Button(
+                DoomPrimaryButton(
+                    text = "OPEN SETTINGS",
                     onClick = {
                         showAccessibilityDisclosure = false
                         context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = pal.pri, contentColor = pal.dark)
-                ) { Text("OPEN SETTINGS") }
+                    }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { showAccessibilityDisclosure = false }) { Text("CANCEL", color = pal.textDim) }
+                TextButton(onClick = { showAccessibilityDisclosure = false }) {
+                    Text("CANCEL", color = pal.textDim, style = MaterialTheme.typography.labelLarge)
+                }
             }
         )
     }
@@ -394,13 +409,13 @@ private fun PlanHistoryCard(
         else -> pal.red
     }
     val timeText = SimpleDateFormat("dd MMM HH:mm", Locale.getDefault()).format(Date(plan.createdAt))
-    ChamferPanel(modifier = Modifier.fillMaxWidth().clickable { onInspect() }) {
+    ChamferPanel(accent = statusColor, modifier = Modifier.fillMaxWidth().clickable { onInspect() }) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text(
                     text = plan.originalCommand,
                     style = MaterialTheme.typography.titleSmall,
@@ -408,17 +423,20 @@ private fun PlanHistoryCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = "${plan.status} · ${plan.source.uppercase()} · $timeText",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = statusColor
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    DoomStatusBadge(label = plan.status, color = statusColor, pulse = plan.status == "RUNNING")
+                    Text(
+                        text = "${plan.source.uppercase()} · $timeText",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = pal.textDim
+                    )
+                }
             }
             IconButton(onClick = onDelete) {
                 Icon(Icons.Default.Delete, contentDescription = "Delete plan", tint = pal.textDim, modifier = Modifier.size(18.dp))
             }
         }
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(6.dp))
         Text(plan.summary, style = MaterialTheme.typography.bodySmall, color = pal.textMed, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -437,15 +455,19 @@ private fun TaskItemCard(
         "failed" -> pal.red
         else -> pal.textDim
     }
-    ChamferPanel(modifier = Modifier.fillMaxWidth().clickable { onInspect() }) {
+    ChamferPanel(accent = statusColor, modifier = Modifier.fillMaxWidth().clickable { onInspect() }) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(task.title, style = MaterialTheme.typography.titleMedium, color = pal.white, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${task.agent.uppercase(Locale.getDefault())} · ${task.status.uppercase(Locale.getDefault())}", style = MaterialTheme.typography.labelSmall, color = statusColor)
+                DoomStatusBadge(
+                    label = "${task.agent.uppercase(Locale.getDefault())} · ${task.status.uppercase(Locale.getDefault())}",
+                    color = statusColor,
+                    pulse = task.status == "running"
+                )
             }
             Row {
                 if (task.status == "running") {
@@ -459,7 +481,13 @@ private fun TaskItemCard(
             }
         }
         Spacer(modifier = Modifier.height(6.dp))
-        Text((if (task.result.isNotBlank()) task.result else task.eventsLog).ifBlank { task.prompt }, style = MaterialTheme.typography.bodySmall, color = pal.textMed, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        Text(
+            text = (if (task.result.isNotBlank()) task.result else task.eventsLog).ifBlank { task.prompt },
+            style = MaterialTheme.typography.bodySmall,
+            color = pal.textMed,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -475,7 +503,10 @@ private fun RoutineItemCard(
         "Last ${SimpleDateFormat("dd MMM HH:mm", Locale.getDefault()).format(Date(routine.lastRunMillis))}"
     } else "Never run"
 
-    ChamferPanel(modifier = Modifier.fillMaxWidth()) {
+    ChamferPanel(
+        accent = if (routine.enabled) pal.pri else pal.border,
+        modifier = Modifier.fillMaxWidth()
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -485,14 +516,10 @@ private fun RoutineItemCard(
                 Text(routine.name, style = MaterialTheme.typography.titleMedium, color = if (routine.enabled) pal.white else pal.textDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("${routine.scheduleLabel.uppercase(Locale.getDefault())} · ${routine.runs} RUNS · $lastText", style = MaterialTheme.typography.labelSmall, color = pal.priDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Switch(
-                checked = routine.enabled,
-                onCheckedChange = onToggle,
-                colors = SwitchDefaults.colors(checkedThumbColor = pal.dark, checkedTrackColor = pal.pri, uncheckedTrackColor = pal.panel2)
-            )
+            Switch(checked = routine.enabled, onCheckedChange = onToggle, colors = doomSwitchColors())
         }
         if (routine.text.isNotBlank()) {
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(5.dp))
             Text(routine.text, style = MaterialTheme.typography.bodySmall, color = pal.textMed, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -521,33 +548,42 @@ private fun AddRoutineDialog(onDismiss: () -> Unit, onConfirm: (String, String, 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = pal.panel,
+        shape = RoundedCornerShape(18.dp),
         title = { Text("NEW ROUTINE", style = MaterialTheme.typography.titleMedium, color = pal.white) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, singleLine = true)
-                OutlinedTextField(value = schedule, onValueChange = { schedule = it }, label = { Text("Schedule (e.g. Weekdays 08:30)") }, singleLine = true)
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, singleLine = true, colors = doomTextFieldColors(), shape = RoundedCornerShape(10.dp))
+                OutlinedTextField(value = schedule, onValueChange = { schedule = it }, label = { Text("Schedule (e.g. Weekdays 08:30)") }, singleLine = true, colors = doomTextFieldColors(), shape = RoundedCornerShape(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("say", "prompt", "task").forEach { option ->
+                        val active = kind == option
                         Box(
                             modifier = Modifier
-                                .background(if (kind == option) pal.priGhost else pal.panel2, RoundedCornerShape(3.dp))
-                                .border(1.dp, if (kind == option) pal.pri else pal.border, RoundedCornerShape(3.dp))
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) pal.priGhost else pal.panel2)
+                                .border(1.dp, if (active) pal.pri else pal.border, RoundedCornerShape(10.dp))
                                 .clickable { kind = option }
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(option.uppercase(Locale.getDefault()), style = MaterialTheme.typography.labelSmall, color = if (kind == option) pal.pri else pal.textDim)
+                            Text(option.uppercase(Locale.getDefault()), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = if (active) pal.pri else pal.textDim)
                         }
                     }
                 }
-                OutlinedTextField(value = text, onValueChange = { text = it }, label = { Text("Instruction or message") }, minLines = 2)
+                OutlinedTextField(value = text, onValueChange = { text = it }, label = { Text("Instruction or message") }, minLines = 2, colors = doomTextFieldColors(), shape = RoundedCornerShape(10.dp))
             }
         },
         confirmButton = {
-            Button(onClick = { onConfirm(name, kind, schedule, text) }, enabled = name.isNotBlank(), colors = ButtonDefaults.buttonColors(containerColor = pal.pri, contentColor = pal.dark)) {
-                Text(stringResource(R.string.save))
-            }
+            DoomPrimaryButton(
+                text = stringResource(R.string.save).uppercase(Locale.getDefault()),
+                enabled = name.isNotBlank(),
+                onClick = { onConfirm(name, kind, schedule, text) }
+            )
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), color = pal.textDim) } }
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel).uppercase(Locale.getDefault()), color = pal.textDim) }
+        }
     )
 }
 
@@ -561,31 +597,40 @@ private fun AddTaskDialog(onDismiss: () -> Unit, onConfirm: (String, String, Str
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = pal.panel,
+        shape = RoundedCornerShape(18.dp),
         title = { Text("DISPATCH TASK", style = MaterialTheme.typography.titleMedium, color = pal.white) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Task title") }, singleLine = true)
+                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Task title") }, singleLine = true, colors = doomTextFieldColors(), shape = RoundedCornerShape(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("researcher", "general").forEach { option ->
+                        val active = agent == option
                         Box(
                             modifier = Modifier
-                                .background(if (agent == option) pal.priGhost else pal.panel2, RoundedCornerShape(3.dp))
-                                .border(1.dp, if (agent == option) pal.pri else pal.border, RoundedCornerShape(3.dp))
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) pal.priGhost else pal.panel2)
+                                .border(1.dp, if (active) pal.pri else pal.border, RoundedCornerShape(10.dp))
                                 .clickable { agent = option }
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(option.uppercase(Locale.getDefault()), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = if (agent == option) pal.pri else pal.textDim)
+                            Text(option.uppercase(Locale.getDefault()), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = if (active) pal.pri else pal.textDim)
                         }
                     }
                 }
-                OutlinedTextField(value = prompt, onValueChange = { prompt = it }, label = { Text("Task brief") }, minLines = 3)
+                OutlinedTextField(value = prompt, onValueChange = { prompt = it }, label = { Text("Task brief") }, minLines = 3, colors = doomTextFieldColors(), shape = RoundedCornerShape(10.dp))
             }
         },
         confirmButton = {
-            Button(onClick = { onConfirm(title, agent, prompt) }, enabled = title.isNotBlank() && prompt.isNotBlank(), colors = ButtonDefaults.buttonColors(containerColor = pal.pri, contentColor = pal.dark)) {
-                Text("LAUNCH")
-            }
+            DoomPrimaryButton(
+                text = "LAUNCH",
+                enabled = title.isNotBlank() && prompt.isNotBlank(),
+                onClick = { onConfirm(title, agent, prompt) }
+            )
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), color = pal.textDim) } }
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel).uppercase(Locale.getDefault()), color = pal.textDim) }
+        }
     )
 }

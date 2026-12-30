@@ -6,6 +6,16 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,14 +53,10 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -64,6 +70,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -81,11 +90,16 @@ import com.example.data.DoomPreferences
 import com.example.engine.ActivePlanState
 import com.example.engine.DisambiguationOption
 import com.example.engine.StepStatus
-import com.example.ui.components.ArcLogo
 import com.example.ui.components.AssistantMode
 import com.example.ui.components.ChamferPanel
 import com.example.ui.components.DoomAvatarCanvas
+import com.example.ui.components.DoomIdentityBadge
+import com.example.ui.components.DoomProgressBar
+import com.example.ui.components.DoomStatusBadge
 import com.example.ui.components.StateChip
+import com.example.ui.components.doomGlassSurface
+import com.example.ui.components.doomTextFieldColors
+import com.example.ui.components.stateAccentColor
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalDoomPalette
 import com.example.voice.WakeMode
@@ -197,29 +211,51 @@ fun HudHomeScreen(
         )
     }
 
+    val modeAccent by animateColorAsState(stateAccentColor(mode), tween(260), label = "homeModeAccent")
+    val wakeColor = when (wakeMode) {
+        WakeMode.ACTIVE_LISTENING -> pal.green
+        WakeMode.STANDBY -> pal.acc2
+        WakeMode.MODEL_MISSING -> pal.red
+        WakeMode.PAUSED_FOR_TTS -> pal.pri
+        WakeMode.PROCESSING -> pal.acc
+        WakeMode.OFF -> pal.textDim
+    }
+    val wakeLabel = when (wakeMode) {
+        WakeMode.ACTIVE_LISTENING -> "ACTIVE"
+        WakeMode.STANDBY -> "STANDBY"
+        WakeMode.MODEL_MISSING -> "NO MODEL"
+        WakeMode.PAUSED_FOR_TTS -> "TTS PAUSE"
+        WakeMode.PROCESSING -> "EXEC"
+        WakeMode.OFF -> "WAKE OFF"
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(pal.bg)
+            .background(Color.Transparent)
     ) {
-        // Header bar
+        // Luxury Obsidian Identity Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(pal.panel)
-                .border(width = 1.dp, color = pal.border)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(pal.obsidianVoid, pal.panel.copy(alpha = 0.94f))
+                    )
+                )
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                ArcLogo(size = 28.dp)
+                DoomIdentityBadge(size = 38.dp, accent = modeAccent)
                 Spacer(modifier = Modifier.width(10.dp))
                 Column {
                     Text(
                         text = prefs.assistantName.uppercase(Locale.getDefault()),
                         style = MaterialTheme.typography.titleMedium,
                         color = pal.white,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -234,28 +270,45 @@ fun HudHomeScreen(
             }
             Spacer(modifier = Modifier.width(8.dp))
             StateChip(mode = mode, modifier = Modifier.testTag("hud_state_chip"))
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(10.dp))
             Column(horizontalAlignment = Alignment.End) {
                 Text(
                     text = clock,
                     fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.Bold,
                     color = pal.white
                 )
-                Text(text = dateStr, style = MaterialTheme.typography.labelSmall, color = pal.priDim)
+                Text(text = dateStr, style = MaterialTheme.typography.labelSmall, color = pal.textDim)
             }
         }
+        // Subtle header metallic hairline
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(Color.Transparent, modeAccent.copy(alpha = 0.55f), pal.edgeLight.copy(alpha = 0.28f), Color.Transparent)
+                    )
+                )
+        )
 
         // Error / notice banner
-        AnimatedVisibility(visible = statusBanner != null) {
+        AnimatedVisibility(
+            visible = statusBanner != null,
+            enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { -it / 2 },
+            exit = fadeOut(tween(150))
+        ) {
             statusBanner?.let { msg ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .clip(RoundedCornerShape(10.dp))
                         .background(pal.red.copy(alpha = 0.14f))
-                        .border(1.dp, pal.red.copy(alpha = 0.6f))
-                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                        .border(1.dp, pal.red.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                        .padding(start = 12.dp, top = 4.dp, bottom = 4.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -274,11 +327,11 @@ fun HudHomeScreen(
             }
         }
 
-        // Hero HUD Avatar Canvas
+        // Hero Cinematic Avatar Command Zone
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(0.42f)
+                .weight(0.41f)
         ) {
             DoomAvatarCanvas(
                 hudStyle = prefs.hudStyle,
@@ -287,7 +340,7 @@ fun HudHomeScreen(
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Top corner controls: HUD Style, Wake Word Toggle, Brief/Stop
+            // Floating Glass Top Controls
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -297,46 +350,42 @@ fun HudHomeScreen(
             ) {
                 Surface(
                     onClick = onToggleHudStyle,
-                    color = pal.panel.copy(alpha = 0.85f),
-                    shape = RoundedCornerShape(3.dp),
+                    color = pal.glassFill,
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
-                        .border(1.dp, pal.borderB, RoundedCornerShape(3.dp))
+                        .heightIn(min = 48.dp)
+                        .border(1.dp, pal.borderB.copy(alpha = 0.85f), RoundedCornerShape(10.dp))
                         .testTag("hud_style_toggle")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(Icons.Default.GraphicEq, contentDescription = "Switch HUD style", tint = pal.pri, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = if (prefs.hudStyle == "face") "MASK" else "CORE",
                             style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
                             color = pal.white
                         )
                     }
                 }
 
                 // Wake-word foreground service toggle
-                val wakeColor = when (wakeMode) {
-                    WakeMode.ACTIVE_LISTENING -> pal.green
-                    WakeMode.STANDBY -> pal.acc2
-                    WakeMode.MODEL_MISSING -> pal.red
-                    WakeMode.PAUSED_FOR_TTS -> pal.pri
-                    else -> pal.textDim
-                }
                 Surface(
                     onClick = {
                         if (wakeServiceRunning) onToggleWakeService() else requestMicAndRun(true)
                     },
-                    color = pal.panel.copy(alpha = 0.88f),
-                    shape = RoundedCornerShape(3.dp),
+                    color = pal.glassFill,
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
-                        .border(1.dp, wakeColor.copy(alpha = 0.8f), RoundedCornerShape(3.dp))
+                        .heightIn(min = 48.dp)
+                        .border(1.dp, wakeColor.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
                         .testTag("wake_service_toggle")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (micIndicatorActive) {
@@ -346,77 +395,71 @@ fun HudHomeScreen(
                                     .clip(CircleShape)
                                     .background(wakeColor)
                             )
-                            Spacer(modifier = Modifier.width(5.dp))
                         } else {
                             Icon(Icons.Default.Hearing, contentDescription = "Toggle wake word service", tint = wakeColor, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
                         }
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = when (wakeMode) {
-                                WakeMode.ACTIVE_LISTENING -> "ACTIVE"
-                                WakeMode.STANDBY -> "STANDBY"
-                                WakeMode.MODEL_MISSING -> "NO MODEL"
-                                WakeMode.PAUSED_FOR_TTS -> "TTS PAUSE"
-                                WakeMode.PROCESSING -> "EXEC"
-                                WakeMode.OFF -> "WAKE OFF"
-                            },
+                            text = wakeLabel,
                             style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
                             color = wakeColor
                         )
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (mode == AssistantMode.SPEAKING || mode == AssistantMode.THINKING || activePlan?.overallStatus == "RUNNING") {
-                        Surface(
-                            onClick = onInterrupt,
-                            color = pal.red.copy(alpha = 0.18f),
-                            shape = RoundedCornerShape(3.dp),
-                            modifier = Modifier
-                                .border(1.dp, pal.red, RoundedCornerShape(3.dp))
-                                .testTag("interrupt_button")
+                if (mode == AssistantMode.SPEAKING || mode == AssistantMode.THINKING || activePlan?.overallStatus == "RUNNING") {
+                    Surface(
+                        onClick = onInterrupt,
+                        color = pal.red.copy(alpha = 0.18f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .border(1.dp, pal.red, RoundedCornerShape(10.dp))
+                            .testTag("interrupt_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Default.Stop, contentDescription = "Stop", tint = pal.red, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("STOP", style = MaterialTheme.typography.labelSmall, color = pal.white)
-                            }
+                            Icon(Icons.Default.Stop, contentDescription = "Stop", tint = pal.red, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("STOP", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = pal.white)
                         }
-                    } else {
-                        Surface(
-                            onClick = onRunBriefing,
-                            color = pal.panel.copy(alpha = 0.85f),
-                            shape = RoundedCornerShape(3.dp),
-                            modifier = Modifier
-                                .border(1.dp, pal.acc2.copy(alpha = 0.7f), RoundedCornerShape(3.dp))
-                                .testTag("briefing_button")
+                    }
+                } else {
+                    Surface(
+                        onClick = onRunBriefing,
+                        color = pal.glassFill,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .border(1.dp, pal.acc2.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                            .testTag("briefing_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Default.WbSunny, contentDescription = "Briefing", tint = pal.acc2, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("BRIEF", style = MaterialTheme.typography.labelSmall, color = pal.acc2)
-                            }
+                            Icon(Icons.Default.WbSunny, contentDescription = "Briefing", tint = pal.acc2, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("BRIEF", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = pal.acc2)
                         }
                     }
                 }
             }
 
-            // Live partial transcript badge when listening or wake active
+            // Live partial transcript glass pill when listening or wake active
             val liveText = draftPartial.ifBlank { wakeLiveTranscript }
             if (mode == AssistantMode.LISTENING || wakeMode == WakeMode.ACTIVE_LISTENING) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 12.dp, start = 18.dp, end = 18.dp)
-                        .background(pal.panel.copy(alpha = 0.92f), RoundedCornerShape(4.dp))
-                        .border(1.dp, pal.green, RoundedCornerShape(4.dp))
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .padding(bottom = 14.dp, start = 18.dp, end = 18.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(pal.obsidianVoid.copy(alpha = 0.92f))
+                        .border(1.dp, pal.green.copy(alpha = 0.8f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
                 ) {
                     Text(
                         text = liveText.ifBlank { wakeStatusLine },
@@ -429,6 +472,31 @@ fun HudHomeScreen(
             }
         }
 
+        // Contextual Readiness Ribbon (live engine / online-offline / wake status)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(pal.obsidianVoid.copy(alpha = 0.85f))
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            DoomStatusBadge(
+                label = if (prefs.useCloudForComplex) "HYBRID AI" else "LOCAL CORE",
+                color = if (prefs.useCloudForComplex) pal.pri else pal.green,
+                pulse = mode == AssistantMode.THINKING
+            )
+            DoomStatusBadge(
+                label = if (muted) "VOICE MUTED" else prefs.speechLocale.uppercase(Locale.getDefault()),
+                color = if (muted) pal.muted else pal.acc
+            )
+            DoomStatusBadge(
+                label = if (wakeServiceRunning) "KWS ON" else "MANUAL",
+                color = if (wakeServiceRunning) wakeColor else pal.textDim,
+                pulse = wakeMode == WakeMode.ACTIVE_LISTENING
+            )
+        }
+
         // Live Multi-Step Execution Plan Card
         AnimatedVisibility(visible = activePlan != null) {
             activePlan?.let { planState ->
@@ -436,7 +504,7 @@ fun HudHomeScreen(
                     state = planState,
                     onCancel = onCancelPlan,
                     onDismiss = onDismissPlan,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                 )
             }
         }
@@ -448,8 +516,8 @@ fun HudHomeScreen(
                     title = panel.title,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                        .heightIn(max = 150.dp),
+                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                        .heightIn(max = 156.dp),
                     headerAction = {
                         TextButton(onClick = onDismissPanel) {
                             Text("CLOSE", style = MaterialTheme.typography.labelSmall, color = pal.textDim)
@@ -467,25 +535,25 @@ fun HudHomeScreen(
             }
         }
 
-        // Activity & Conversation Log
+        // Activity & Conversation Log + Command Deck
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(0.58f)
+                .weight(0.59f)
                 .padding(horizontal = 12.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp, bottom = 2.dp),
+                    .padding(top = 6.dp, bottom = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("ACTIVITY LOG", style = MaterialTheme.typography.labelSmall, color = pal.priDim)
+                Text("COMMAND LOG", style = MaterialTheme.typography.labelSmall, color = pal.priDim)
                 Text(
-                    text = if (muted) "VOICE · MUTED" else "${prefs.speechLocale.uppercase()} · READY",
+                    text = if (messages.isEmpty()) "READY FOR INPUT" else "${messages.size} ENTRIES",
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (muted) pal.muted else pal.green
+                    color = pal.textDim
                 )
             }
 
@@ -497,18 +565,27 @@ fun HudHomeScreen(
             ) {
                 if (messages.isEmpty() && streamingReply.isEmpty()) {
                     item {
-                        Box(
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(pal.panel, RoundedCornerShape(4.dp))
-                                .border(1.dp, pal.border, RoundedCornerShape(4.dp))
-                                .padding(12.dp)
+                                .doomGlassSurface(cornerRadius = 14.dp, accent = pal.pri.copy(alpha = 0.45f))
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "Doctor Doom local core is active. Speak Arabic (Egyptian), English, or mixed commands. Toggle WAKE for \"DOOM\" / \"DOOM OFF\" hands-free mode.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = pal.textMed
-                            )
+                            DoomIdentityBadge(size = 46.dp, accent = pal.pri)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    text = "DOOM LOCAL CORE ONLINE",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = pal.white
+                                )
+                                Text(
+                                    text = "Speak Egyptian Arabic, English, or mixed commands. Toggle WAKE for hands-free activation or tap a quick command below.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = pal.textMed
+                                )
+                            }
                         }
                     }
                 }
@@ -528,7 +605,7 @@ fun HudHomeScreen(
                 }
             }
 
-            // Mixed Arabic + English quick chips
+            // Mixed Arabic + English Quick Command Pills
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -537,38 +614,62 @@ fun HudHomeScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 quickPrompts.forEach { prompt ->
-                    Box(
+                    Surface(
+                        onClick = { onSend(prompt) },
+                        shape = RoundedCornerShape(50),
+                        color = pal.panel2.copy(alpha = 0.88f),
                         modifier = Modifier
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(pal.panel2)
-                            .border(1.dp, pal.border, RoundedCornerShape(3.dp))
-                            .clickable { onSend(prompt) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .heightIn(min = 48.dp)
+                            .border(1.dp, pal.borderB.copy(alpha = 0.65f), RoundedCornerShape(50))
                     ) {
-                        Text(prompt, style = MaterialTheme.typography.labelSmall, color = pal.textMed, maxLines = 1)
+                        Box(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = prompt,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = pal.text,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
 
-            // Command Input Row
+            // Frosted Command Input Deck with Luminous Voice Orb
+            val micListening = mode == AssistantMode.LISTENING
+            val micPulse = if (micListening) {
+                val t = rememberInfiniteTransition(label = "micOrbPulse")
+                val v by t.animateFloat(
+                    initialValue = 0.35f,
+                    targetValue = 0.8f,
+                    animationSpec = infiniteRepeatable(tween(800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                    label = "glow"
+                )
+                v
+            } else 0f
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 2.dp, bottom = 10.dp),
+                    .padding(top = 4.dp, bottom = 10.dp)
+                    .doomGlassSurface(cornerRadius = 16.dp, accent = if (micListening) pal.green else pal.borderB, elevated = true)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 IconButton(
                     onClick = onToggleMute,
                     modifier = Modifier
-                        .background(if (muted) pal.muted.copy(alpha = 0.2f) else pal.panel2, RoundedCornerShape(4.dp))
-                        .border(1.dp, if (muted) pal.muted else pal.border, RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (muted) pal.muted.copy(alpha = 0.16f) else Color.Transparent)
                         .testTag("mute_button")
                 ) {
                     Icon(
                         imageVector = if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                         contentDescription = stringResource(R.string.mute_toggle),
-                        tint = if (muted) pal.muted else pal.pri,
+                        tint = if (muted) pal.muted else pal.textMed,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -585,6 +686,7 @@ fun HudHomeScreen(
                         )
                     },
                     singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = pal.white),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = {
@@ -593,33 +695,46 @@ fun HudHomeScreen(
                             input = ""
                         }
                     }),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = pal.pri,
-                        unfocusedBorderColor = pal.borderB,
-                        focusedContainerColor = pal.panel,
-                        unfocusedContainerColor = pal.panel,
-                        cursorColor = pal.pri
-                    )
+                    colors = doomTextFieldColors()
                 )
 
+                // Prominent Luminous Voice Activation Orb
                 IconButton(
                     onClick = {
-                        if (mode == AssistantMode.LISTENING && !wakeServiceRunning) {
+                        if (micListening && !wakeServiceRunning) {
                             onStopVoice()
                         } else {
                             requestMicAndRun(false)
                         }
                     },
                     modifier = Modifier
-                        .background(if (mode == AssistantMode.LISTENING) pal.green.copy(alpha = 0.25f) else pal.panel2, RoundedCornerShape(4.dp))
-                        .border(1.dp, if (mode == AssistantMode.LISTENING) pal.green else pal.borderB, RoundedCornerShape(4.dp))
+                        .drawBehind {
+                            val glow = if (micListening) pal.green else pal.pri
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(glow.copy(alpha = if (micListening) micPulse else 0.25f), Color.Transparent),
+                                    radius = size.minDimension * 0.72f
+                                )
+                            )
+                        }
+                        .clip(CircleShape)
+                        .background(
+                            Brush.radialGradient(
+                                colors = if (micListening) {
+                                    listOf(pal.green, pal.greenDim)
+                                } else {
+                                    listOf(pal.priGhost, pal.obsidianVoid)
+                                }
+                            )
+                        )
+                        .border(1.2.dp, if (micListening) pal.white else pal.pri, CircleShape)
                         .testTag("voice_button")
                 ) {
                     Icon(
-                        imageVector = if (mode == AssistantMode.LISTENING) Icons.Default.Stop else Icons.Default.Mic,
+                        imageVector = if (micListening) Icons.Default.Stop else Icons.Default.Mic,
                         contentDescription = stringResource(R.string.voice_input),
-                        tint = if (mode == AssistantMode.LISTENING) pal.green else pal.pri,
-                        modifier = Modifier.size(20.dp)
+                        tint = if (micListening) pal.dark else pal.pri,
+                        modifier = Modifier.size(21.dp)
                     )
                 }
 
@@ -631,15 +746,17 @@ fun HudHomeScreen(
                         }
                     },
                     modifier = Modifier
-                        .background(pal.priGhost, RoundedCornerShape(4.dp))
-                        .border(1.dp, pal.pri, RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            Brush.linearGradient(listOf(pal.pri, pal.priDim))
+                        )
                         .testTag("send_button")
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.Send,
                         contentDescription = stringResource(R.string.send_command),
-                        tint = pal.pri,
-                        modifier = Modifier.size(20.dp)
+                        tint = pal.dark,
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
@@ -651,6 +768,7 @@ fun HudHomeScreen(
         AlertDialog(
             onDismissRequest = onCancelDisambiguation,
             containerColor = pal.panel,
+            shape = RoundedCornerShape(18.dp),
             title = { Text("CHOOSE RECIPIENT", style = MaterialTheme.typography.titleMedium, color = pal.white) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -663,10 +781,11 @@ fun HudHomeScreen(
                         Surface(
                             onClick = { onSelectRecipient(option) },
                             color = pal.panel2,
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, pal.borderB, RoundedCornerShape(4.dp))
+                                .heightIn(min = 48.dp)
+                                .border(1.dp, pal.borderB, RoundedCornerShape(10.dp))
                         ) {
                             Text(
                                 text = option.label,
@@ -681,7 +800,7 @@ fun HudHomeScreen(
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = onCancelDisambiguation) {
-                    Text("CANCEL", color = pal.red)
+                    Text("CANCEL", color = pal.red, style = MaterialTheme.typography.labelLarge)
                 }
             }
         )
@@ -712,7 +831,8 @@ private fun ActivePlanCard(
 
     ChamferPanel(
         title = "PLAN · ${state.overallStatus}",
-        code = "${state.plan.source.uppercase()}",
+        code = state.plan.source.uppercase(Locale.getDefault()),
+        accent = statusColor,
         modifier = modifier.fillMaxWidth(),
         headerAction = {
             if (state.overallStatus == "RUNNING") {
@@ -728,13 +848,8 @@ private fun ActivePlanCard(
             }
         }
     ) {
-        LinearProgressIndicator(
-            progress = { progress },
-            modifier = Modifier.fillMaxWidth().height(4.dp),
-            color = statusColor,
-            trackColor = pal.panel2
-        )
-        Spacer(modifier = Modifier.height(6.dp))
+        DoomProgressBar(progress = progress, color = statusColor, height = 5.dp)
+        Spacer(modifier = Modifier.height(7.dp))
         Text(
             text = state.summary,
             style = MaterialTheme.typography.bodySmall,
@@ -749,16 +864,42 @@ private fun ActivePlanCard(
 private fun ChatEntryCard(message: ChatMessageEntity) {
     val pal = LocalDoomPalette.current
     val isUser = message.role == "user"
-    val borderColor = if (isUser) pal.borderB else pal.pri.copy(alpha = 0.45f)
+    val edge = if (isUser) pal.acc2.copy(alpha = 0.55f) else pal.pri.copy(alpha = 0.55f)
     val label = if (isUser) "YOU" else "DOOM"
     val labelColor = if (isUser) pal.acc2 else pal.pri
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(if (isUser) pal.panel2 else pal.panel, RoundedCornerShape(4.dp))
-            .border(1.dp, borderColor, RoundedCornerShape(4.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .padding(start = if (isUser) 24.dp else 0.dp, end = if (isUser) 0.dp else 16.dp)
+            .clip(
+                RoundedCornerShape(
+                    topStart = if (isUser) 14.dp else 4.dp,
+                    topEnd = if (isUser) 4.dp else 14.dp,
+                    bottomStart = 14.dp,
+                    bottomEnd = 14.dp
+                )
+            )
+            .background(
+                Brush.verticalGradient(
+                    colors = if (isUser) {
+                        listOf(pal.panel2.copy(alpha = 0.96f), pal.obsidianVoid.copy(alpha = 0.92f))
+                    } else {
+                        listOf(pal.priGhost.copy(alpha = 0.72f), pal.panel.copy(alpha = 0.95f))
+                    }
+                )
+            )
+            .border(
+                width = 1.dp,
+                color = edge,
+                shape = RoundedCornerShape(
+                    topStart = if (isUser) 14.dp else 4.dp,
+                    topEnd = if (isUser) 4.dp else 14.dp,
+                    bottomStart = 14.dp,
+                    bottomEnd = 14.dp
+                )
+            )
+            .padding(horizontal = 13.dp, vertical = 10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -777,7 +918,11 @@ private fun ChatEntryCard(message: ChatMessageEntity) {
             }
         }
         Spacer(modifier = Modifier.height(4.dp))
-        Text(message.text, style = MaterialTheme.typography.bodyMedium, color = if (isUser) pal.white else pal.text)
+        Text(
+            text = message.text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (isUser) pal.white else pal.text
+        )
     }
 }
 

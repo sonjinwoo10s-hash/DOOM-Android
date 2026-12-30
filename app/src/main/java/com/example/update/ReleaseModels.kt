@@ -15,8 +15,11 @@ object UpdateConfig {
         "release-assets.githubusercontent.com",
         "github-releases.githubusercontent.com"
     )
-    const val PREFERRED_APK_ASSET = "DOOM-Android-release.apk"
-    const val FALLBACK_APK_ASSET = "app-release.apk"
+    const val PREFERRED_APK_ASSET = "DOOM-Android.apk"
+    const val FALLBACK_APK_ASSET = "DOOM-Android-release.apk"
+    const val LEGACY_APK_ASSET = "app-release.apk"
+    const val DIRECT_DOWNLOAD_URL =
+        "https://github.com/$REPO_OWNER/$REPO_NAME/releases/latest/download/$PREFERRED_APK_ASSET"
     const val CHECKSUM_ASSET = "SHA256SUMS.txt"
     const val METADATA_ASSET = "release-metadata.json"
 

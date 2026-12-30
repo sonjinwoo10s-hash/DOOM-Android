@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,24 +24,22 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -51,6 +50,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -61,8 +62,16 @@ import com.example.data.DoomPreferences
 import com.example.data.ProviderEntity
 import com.example.security.KeystoreVault
 import com.example.ui.components.ChamferPanel
+import com.example.ui.components.DoomEmptyState
+import com.example.ui.components.DoomIconHalo
+import com.example.ui.components.DoomPrimaryButton
+import com.example.ui.components.DoomSecondaryButton
+import com.example.ui.components.DoomSectionHeader
+import com.example.ui.components.DoomStatusBadge
+import com.example.ui.components.doomGlassSurface
+import com.example.ui.components.doomSwitchColors
+import com.example.ui.components.doomTextFieldColors
 import com.example.ui.theme.LocalDoomPalette
-import java.util.Locale
 
 @Composable
 fun ProvidersScreen(
@@ -95,7 +104,7 @@ fun ProvidersScreen(
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
-        containerColor = pal.bg,
+        containerColor = Color.Transparent,
         floatingActionButton = {
             FloatingActionButton(
                 onClick = {
@@ -104,6 +113,7 @@ fun ProvidersScreen(
                 },
                 containerColor = pal.pri,
                 contentColor = pal.dark,
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.testTag("add_provider_fab")
             ) {
                 Icon(Icons.Default.Add, contentDescription = "Add AI provider")
@@ -114,20 +124,25 @@ fun ProvidersScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
-            contentPadding = PaddingValues(14.dp, 12.dp, 14.dp, 88.dp),
+            contentPadding = PaddingValues(14.dp, 12.dp, 14.dp, 96.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                ChamferPanel(title = "TWO-LAYER AI ROUTING", code = "PLAN ONLY") {
+                ChamferPanel(
+                    title = "TWO-LAYER AI ROUTING",
+                    code = "PLAN ONLY",
+                    headerIcon = Icons.Default.CloudQueue
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                             Text(
                                 text = "Use cloud planner for complex commands",
                                 style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
                                 color = pal.white
                             )
                             Text(
@@ -139,19 +154,20 @@ fun ProvidersScreen(
                         Switch(
                             checked = prefs.useCloudForComplex,
                             onCheckedChange = onSetUseCloudComplex,
-                            colors = SwitchDefaults.colors(checkedThumbColor = pal.dark, checkedTrackColor = pal.pri)
+                            colors = doomSwitchColors()
                         )
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                             Text(
                                 text = "Optional Gemini fallback",
                                 style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
                                 color = pal.white
                             )
                             Text(
@@ -168,23 +184,18 @@ fun ProvidersScreen(
                             checked = prefs.allowGeminiFallback,
                             onCheckedChange = onSetAllowGeminiFallback,
                             enabled = BuildConfig.FIREBASE_CONFIGURED || prefs.allowGeminiFallback,
-                            colors = SwitchDefaults.colors(checkedThumbColor = pal.dark, checkedTrackColor = pal.acc2)
+                            colors = doomSwitchColors(accent = pal.acc2)
                         )
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedButton(
+                    Spacer(modifier = Modifier.height(14.dp))
+                    DoomSecondaryButton(
+                        text = "ADAPTIVE OFFLINE AI & DIAGNOSTICS",
+                        icon = Icons.Default.Memory,
                         onClick = onOpenOfflineAi,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 2.dp)
                             .testTag("open_offline_ai_from_providers_button")
-                    ) {
-                        Text(
-                            text = "ADAPTIVE OFFLINE AI & HARDWARE DIAGNOSTICS",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = pal.pri
-                        )
-                    }
+                    )
                 }
             }
 
@@ -192,18 +203,12 @@ fun ProvidersScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(pal.panel2, RoundedCornerShape(4.dp))
-                        .border(1.dp, pal.border, RoundedCornerShape(4.dp))
+                        .doomGlassSurface(cornerRadius = 12.dp, accent = pal.green.copy(alpha = 0.45f))
                         .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Security,
-                        contentDescription = null,
-                        tint = pal.green,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    DoomIconHalo(icon = Icons.Default.Security, color = pal.green, size = 34.dp, iconSize = 18.dp)
+                    Spacer(modifier = Modifier.width(10.dp))
                     Text(
                         text = "API keys are encrypted in Android Keystore (AES-256-GCM) and never logged or displayed back.",
                         style = MaterialTheme.typography.labelSmall,
@@ -213,22 +218,19 @@ fun ProvidersScreen(
             }
 
             item {
-                Text(
-                    text = "CUSTOM PROVIDERS (${providers.size})",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = pal.white
+                DoomSectionHeader(
+                    title = "CUSTOM PROVIDERS",
+                    trailing = "${providers.size} CONFIGURED"
                 )
             }
 
             if (providers.isEmpty()) {
                 item {
-                    ChamferPanel {
-                        Text(
-                            text = "No custom endpoints configured. Tap + to add any OpenAI-compatible API, OpenRouter, Groq, DeepSeek, or a local LAN Ollama / llama.cpp server.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = pal.textDim
-                        )
-                    }
+                    DoomEmptyState(
+                        icon = Icons.Default.CloudQueue,
+                        title = "NO CUSTOM ENDPOINTS",
+                        message = "Tap + to add any OpenAI-compatible API, OpenRouter, Groq, DeepSeek, or a local LAN Ollama / llama.cpp server."
+                    )
                 }
             } else {
                 items(providers, key = { it.id }) { provider ->
@@ -279,6 +281,7 @@ private fun ProviderCard(
     }
 
     ChamferPanel(
+        accent = if (provider.isDefault && provider.enabled) pal.green else if (provider.enabled) pal.pri else pal.border,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -314,7 +317,7 @@ private fun ProviderCard(
             Switch(
                 checked = provider.enabled,
                 onCheckedChange = onToggleEnabled,
-                colors = SwitchDefaults.colors(checkedThumbColor = pal.dark, checkedTrackColor = pal.pri)
+                colors = doomSwitchColors()
             )
         }
 
@@ -326,51 +329,42 @@ private fun ProviderCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        Spacer(modifier = Modifier.height(4.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Key, contentDescription = null, tint = pal.acc2, modifier = Modifier.size(14.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = "Key: ${KeystoreVault.maskPreview(provider.hasApiKey, provider.keyLast4)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = pal.textDim
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DoomStatusBadge(
+                label = KeystoreVault.maskPreview(provider.hasApiKey, provider.keyLast4),
+                color = pal.acc2,
+                icon = Icons.Default.Key
             )
             if (provider.allowLocalHttp) {
-                Spacer(modifier = Modifier.width(10.dp))
-                Text("LAN HTTP", style = MaterialTheme.typography.labelSmall, color = pal.acc2)
+                DoomStatusBadge(label = "LAN HTTP", color = pal.pri)
             }
         }
 
         if (provider.lastTestStatus.isNotBlank()) {
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             val ok = provider.lastTestStatus.contains("OK")
-            Text(
-                text = "Last test: ${provider.lastTestStatus}",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (ok) pal.green else pal.red,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+            DoomStatusBadge(
+                label = provider.lastTestStatus.take(48),
+                color = if (ok) pal.green else pal.red
             )
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(12.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            OutlinedButton(
-                onClick = onTest,
+            DoomSecondaryButton(
+                text = if (testing) "TESTING…" else "TEST",
+                icon = if (testing) null else Icons.Default.NetworkCheck,
                 enabled = !testing,
+                onClick = onTest,
                 modifier = Modifier.testTag("test_provider_${provider.id}")
-            ) {
-                if (testing) {
-                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = pal.pri)
-                } else {
-                    Icon(Icons.Default.NetworkCheck, contentDescription = null, tint = pal.pri, modifier = Modifier.size(16.dp))
-                }
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("TEST", style = MaterialTheme.typography.labelSmall, color = pal.pri)
+            )
+            if (testing) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = pal.pri)
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -409,6 +403,7 @@ private fun ProviderEditorDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = pal.panel,
+        shape = RoundedCornerShape(18.dp),
         title = {
             Text(
                 text = if (initial == null) "ADD AI PROVIDER" else "EDIT AI PROVIDER",
@@ -426,6 +421,8 @@ private fun ProviderEditorDialog(
                     onValueChange = { name = it },
                     label = { Text("Provider name (e.g. OpenRouter / Ollama)") },
                     singleLine = true,
+                    colors = doomTextFieldColors(),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth().testTag("provider_name_input")
                 )
                 OutlinedTextField(
@@ -433,6 +430,8 @@ private fun ProviderEditorDialog(
                     onValueChange = { baseUrl = it },
                     label = { Text("Base URL") },
                     singleLine = true,
+                    colors = doomTextFieldColors(),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth().testTag("provider_url_input")
                 )
                 OutlinedTextField(
@@ -440,6 +439,8 @@ private fun ProviderEditorDialog(
                     onValueChange = { modelId = it },
                     label = { Text("Model ID") },
                     singleLine = true,
+                    colors = doomTextFieldColors(),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth().testTag("provider_model_input")
                 )
                 OutlinedTextField(
@@ -450,22 +451,27 @@ private fun ProviderEditorDialog(
                     },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
+                    colors = doomTextFieldColors(),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth().testTag("provider_key_input")
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("openai_chat" to "OPENAI", "ollama" to "OLLAMA").forEach { (id, label) ->
                         val active = mode == id
                         Box(
                             modifier = Modifier
-                                .background(if (active) pal.priGhost else pal.panel2, RoundedCornerShape(3.dp))
-                                .border(1.dp, if (active) pal.pri else pal.border, RoundedCornerShape(3.dp))
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) pal.priGhost else pal.panel2)
+                                .border(1.dp, if (active) pal.pri else pal.border, RoundedCornerShape(10.dp))
                                 .clickable { mode = id }
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = label,
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Bold,
                                 color = if (active) pal.pri else pal.textDim
                             )
                         }
@@ -477,7 +483,7 @@ private fun ProviderEditorDialog(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text("Allow local LAN HTTP", style = MaterialTheme.typography.bodySmall, color = pal.text)
-                    Switch(checked = allowLocalHttp, onCheckedChange = { allowLocalHttp = it })
+                    Switch(checked = allowLocalHttp, onCheckedChange = { allowLocalHttp = it }, colors = doomSwitchColors())
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -485,17 +491,17 @@ private fun ProviderEditorDialog(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text("Set as default planner", style = MaterialTheme.typography.bodySmall, color = pal.text)
-                    Switch(checked = setDefault, onCheckedChange = { setDefault = it })
+                    Switch(checked = setDefault, onCheckedChange = { setDefault = it }, colors = doomSwitchColors())
                 }
             }
         },
         confirmButton = {
-            Button(
-                onClick = { onSave(name, baseUrl, modelId, mode, apiKey, allowLocalHttp, enabled, setDefault) },
+            DoomPrimaryButton(
+                text = "SAVE",
                 enabled = name.isNotBlank() && baseUrl.isNotBlank() && modelId.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = pal.pri, contentColor = pal.dark),
+                onClick = { onSave(name, baseUrl, modelId, mode, apiKey, allowLocalHttp, enabled, setDefault) },
                 modifier = Modifier.testTag("save_provider_button")
-            ) { Text("SAVE") }
+            )
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("CANCEL", color = pal.textDim) }

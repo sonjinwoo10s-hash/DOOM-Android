@@ -409,4 +409,106 @@ class DoomUpdateSystemTests {
         assertEquals(2L, repo.state.value.justUpdatedFromVersionCode)
         assertEquals(UpdateCheckStatus.YOU_ARE_UP_TO_DATE, repo.state.value.status)
     }
+
+    // 20. APK-only release (ONLY DOOM-Android.apk, no SHA256SUMS.txt or release-metadata.json)
+    @Test
+    fun test20_apkOnlyReleaseParsesFromDescriptionAndValidates() = runBlocking {
+        val apkSha = "a".repeat(64)
+        val certSha = "b".repeat(64)
+        val releaseJson = """
+            {
+              "tag_name": "v1.0.2",
+              "name": "DOOM Android v1.0.2",
+              "draft": false,
+              "prerelease": false,
+              "published_at": "2026-12-30T10:00:00Z",
+              "html_url": "https://github.com/sonjinwoo10s-hash/DOOM-Android/releases/tag/v1.0.2",
+              "body": "## DOOM Android v1.0.2\n- **Application ID:** `${context.packageName}`\n- **Version Name:** `1.0.2`\n- **Version Code:** `3` (previous max: `2`)\n- **Signing Cert SHA-256:** `$certSha`\n- **APK File Size:** `83376575` bytes\n- **APK SHA-256:** `$apkSha`",
+              "assets": [
+                {
+                  "name": "DOOM-Android.apk",
+                  "browser_download_url": "https://github.com/sonjinwoo10s-hash/DOOM-Android/releases/download/v1.0.2/DOOM-Android.apk",
+                  "size": 83376575
+                }
+              ]
+            }
+        """.trimIndent()
+        val api = GitHubReleaseApi(transport = fakeTransport({ HttpTextResponse(200, releaseJson) }))
+        val outcome = api.fetchLatestStableRelease() as ReleaseFetchOutcome.Success
+        val rel = outcome.release
+        assertEquals("DOOM-Android.apk", rel.apkAsset.name)
+        assertEquals(3L, rel.versionCode)
+        assertEquals("1.0.2", rel.versionName)
+        assertEquals(apkSha, rel.expectedApkSha256)
+        assertEquals(context.packageName, rel.expectedApplicationId)
+        assertEquals(null, rel.checksumAssetUrl)
+        val eval = UpdateChecker(context.packageName, "1.0.1", 2L).evaluate(rel)
+        assertEquals(VersionComparison.UPDATE_AVAILABLE, eval.comparison)
+    }
+
+    // 21. APK-only release missing APK SHA-256 (even if Signing Cert SHA-256 exists) is rejected
+    @Test
+    fun test21_apkOnlyReleaseWithoutApkSha256IsRejected() = runBlocking {
+        val certSha = "b".repeat(64)
+        val releaseJson = """
+            {
+              "tag_name": "v1.0.2",
+              "name": "DOOM Android v1.0.2",
+              "draft": false,
+              "prerelease": false,
+              "body": "- **Application ID:** `${context.packageName}`\n- **Version Code:** `3`\n- **Signing Cert SHA-256:** `$certSha`",
+              "assets": [
+                {
+                  "name": "DOOM-Android.apk",
+                  "browser_download_url": "https://github.com/sonjinwoo10s-hash/DOOM-Android/releases/download/v1.0.2/DOOM-Android.apk",
+                  "size": 1024
+                }
+              ]
+            }
+        """.trimIndent()
+        val api = GitHubReleaseApi(transport = fakeTransport({ HttpTextResponse(200, releaseJson) }))
+        val outcome = api.fetchLatestStableRelease() as ReleaseFetchOutcome.Error
+        assertEquals(UpdateCheckStatus.INVALID_RELEASE, outcome.status)
+    }
+
+    // 22. Debug and unsigned APK assets are rejected even if they are the only asset
+    @Test
+    fun test22_debugAndUnsignedApkAssetsAreRejected() = runBlocking {
+        val apkSha = "c".repeat(64)
+        for (badName in listOf("DOOM-Android-debug.apk", "DOOM-Android-unsigned.apk")) {
+            val releaseJson = """
+                {
+                  "tag_name": "v1.0.2",
+                  "name": "DOOM Android v1.0.2",
+                  "draft": false,
+                  "prerelease": false,
+                  "body": "- **Application ID:** `${context.packageName}`\n- **Version Code:** `3`\n- **APK SHA-256:** `$apkSha`",
+                  "assets": [
+                    {
+                      "name": "$badName",
+                      "browser_download_url": "https://github.com/sonjinwoo10s-hash/DOOM-Android/releases/download/v1.0.2/$badName",
+                      "size": 1024
+                    }
+                  ]
+                }
+            """.trimIndent()
+            val api = GitHubReleaseApi(transport = fakeTransport({ HttpTextResponse(200, releaseJson) }))
+            val outcome = api.fetchLatestStableRelease() as ReleaseFetchOutcome.Error
+            assertEquals("Expected INVALID_RELEASE for $badName", UpdateCheckStatus.INVALID_RELEASE, outcome.status)
+        }
+    }
+
+    // 23. Asset priority prefers DOOM-Android.apk over legacy asset names
+    @Test
+    fun test23_selectApkAssetPrefersCanonicalName() {
+        val chosen = GitHubReleaseApi.selectApkAsset(
+            listOf(
+                ReleaseAssetInfo("app-release.apk", "https://example.com/a", 10L),
+                ReleaseAssetInfo("DOOM-Android-release.apk", "https://example.com/b", 20L),
+                ReleaseAssetInfo("DOOM-Android.apk", "https://example.com/c", 30L)
+            )
+        )
+        assertNotNull(chosen)
+        assertEquals("DOOM-Android.apk", chosen?.name)
+    }
 }

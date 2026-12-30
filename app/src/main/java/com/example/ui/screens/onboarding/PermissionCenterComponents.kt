@@ -1,12 +1,14 @@
 package com.example.ui.screens.onboarding
 
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -14,12 +16,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessibilityNew
@@ -36,29 +39,30 @@ import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.SettingsApplications
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.permissions.ComponentCheck
 import com.example.permissions.OnboardingStep
 import com.example.permissions.PermissionActionType
@@ -66,11 +70,11 @@ import com.example.permissions.PermissionId
 import com.example.permissions.PermissionItemState
 import com.example.permissions.PermissionStatus
 import com.example.ui.components.ChamferPanel
+import com.example.ui.components.DoomIconHalo
+import com.example.ui.components.DoomPrimaryButton
+import com.example.ui.components.DoomSecondaryButton
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalDoomPalette
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
 
 @Composable
 fun permissionIcon(id: PermissionId): ImageVector = when (id) {
@@ -104,16 +108,25 @@ fun StatusPill(
     color: Color,
     modifier: Modifier = Modifier
 ) {
-    Box(
+    Row(
         modifier = modifier
-            .background(color.copy(alpha = 0.14f), RoundedCornerShape(3.dp))
-            .border(1.dp, color.copy(alpha = 0.65f), RoundedCornerShape(3.dp))
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        contentAlignment = Alignment.Center
+            .clip(RoundedCornerShape(50))
+            .background(color.copy(alpha = 0.13f))
+            .border(1.dp, color.copy(alpha = 0.52f), RoundedCornerShape(50))
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
+        Box(
+            modifier = Modifier
+                .size(5.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
+            fontFamily = JetBrainsMonoFontFamily,
             color = color,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
@@ -175,11 +188,19 @@ fun StepProgressHeader(
             ) {
                 OnboardingStep.entries.forEach { entry ->
                     val active = entry.index <= step.index
+                    val current = entry.index == step.index
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(3.dp)
-                            .background(if (active) pal.pri else pal.border)
+                            .height(if (current) 4.dp else 3.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                if (active) {
+                                    Brush.horizontalGradient(listOf(pal.priDim, pal.pri))
+                                } else {
+                                    Brush.horizontalGradient(listOf(pal.border, pal.border))
+                                }
+                            )
                     )
                 }
             }
@@ -196,6 +217,7 @@ fun PermissionItemCard(
     val pal = LocalDoomPalette.current
     val statusColor = permissionStatusColor(item.status)
     ChamferPanel(
+        accent = statusColor,
         modifier = modifier
             .fillMaxWidth()
             .testTag("perm_card_${item.id.name.lowercase()}")
@@ -209,20 +231,13 @@ fun PermissionItemCard(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .background(statusColor.copy(alpha = 0.12f), RoundedCornerShape(4.dp))
-                        .border(1.dp, statusColor.copy(alpha = 0.4f), RoundedCornerShape(4.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = permissionIcon(item.id),
-                        contentDescription = item.id.title,
-                        tint = statusColor,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                DoomIconHalo(
+                    icon = permissionIcon(item.id),
+                    color = statusColor,
+                    size = 38.dp,
+                    iconSize = 19.dp,
+                    contentDescription = item.id.title
+                )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -263,36 +278,25 @@ fun PermissionItemCard(
         )
 
         if (item.actionType != PermissionActionType.NONE) {
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
             val isPrimary = item.isCoreRequired && item.status != PermissionStatus.GRANTED
             if (isPrimary) {
-                Button(
+                DoomPrimaryButton(
+                    text = item.actionLabel,
                     onClick = onAction,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = pal.pri,
-                        contentColor = pal.dark
-                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 48.dp)
                         .testTag("perm_action_${item.id.name.lowercase()}")
-                ) {
-                    Text(item.actionLabel, fontWeight = FontWeight.Bold)
-                }
+                )
             } else {
-                OutlinedButton(
+                DoomSecondaryButton(
+                    text = item.actionLabel,
+                    accent = if (item.status == PermissionStatus.GRANTED) pal.green else pal.pri,
                     onClick = onAction,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 48.dp)
                         .testTag("perm_action_${item.id.name.lowercase()}")
-                ) {
-                    Text(
-                        text = item.actionLabel,
-                        color = if (item.status == PermissionStatus.GRANTED) pal.green else pal.pri,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
+                )
             }
         }
     }
@@ -309,47 +313,54 @@ fun ComponentCheckRow(
         check.critical -> pal.red
         else -> pal.acc2
     }
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Icon(
-            imageVector = when {
-                check.available -> Icons.Default.CheckCircle
-                check.critical -> Icons.Default.ErrorOutline
-                else -> Icons.Default.WarningAmber
-            },
-            contentDescription = if (check.available) "Available" else "Unavailable",
-            tint = statusColor,
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(modifier = Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = check.name,
-                style = MaterialTheme.typography.bodySmall,
-                color = pal.white,
-                fontWeight = FontWeight.Medium
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            DoomIconHalo(
+                icon = when {
+                    check.available -> Icons.Default.CheckCircle
+                    check.critical -> Icons.Default.ErrorOutline
+                    else -> Icons.Default.WarningAmber
+                },
+                color = statusColor,
+                size = 30.dp,
+                iconSize = 16.dp,
+                contentDescription = if (check.available) "Available" else "Unavailable"
             )
-            Text(
-                text = check.detail,
-                style = MaterialTheme.typography.labelSmall,
-                color = pal.textDim
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = check.name,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = pal.white,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = check.detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = pal.textDim
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            StatusPill(
+                label = when {
+                    check.available -> "OK"
+                    check.critical -> "FAIL"
+                    else -> "INFO"
+                },
+                color = statusColor
             )
         }
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-            text = when {
-                check.available -> "OK"
-                check.critical -> "FAIL"
-                else -> "INFO"
-            },
-            style = MaterialTheme.typography.labelSmall,
-            color = statusColor,
-            fontWeight = FontWeight.Bold
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.5.dp)
+                .background(pal.border.copy(alpha = 0.55f))
         )
     }
 }
@@ -363,49 +374,62 @@ fun ReadinessGateRow(
 ) {
     val pal = LocalDoomPalette.current
     val color = if (ready) pal.green else pal.acc2
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
+    Column(modifier = modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Icon(
-                imageVector = if (ready) Icons.Default.VerifiedUser else Icons.Default.Info,
-                contentDescription = if (ready) "Ready" else "Not ready",
-                tint = color,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = pal.white,
-                    fontWeight = FontWeight.Medium
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                DoomIconHalo(
+                    icon = if (ready) Icons.Default.VerifiedUser else Icons.Default.Info,
+                    color = color,
+                    size = 30.dp,
+                    iconSize = 16.dp,
+                    contentDescription = if (ready) "Ready" else "Not ready"
                 )
-                Text(
-                    text = statusText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = pal.textDim
-                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = pal.white,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = pal.textDim
+                    )
+                }
             }
+            Spacer(modifier = Modifier.width(8.dp))
+            StatusPill(label = if (ready) "READY" else "LIMITED", color = color)
         }
-        Spacer(modifier = Modifier.width(8.dp))
-        StatusPill(label = if (ready) "READY" else "LIMITED", color = color)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.5.dp)
+                .background(pal.border.copy(alpha = 0.55f))
+        )
     }
 }
 
+/**
+ * Showcases the supplied DOOM AI Assistant identity artwork framed inside a slow-rotating
+ * electric-cyan and champagne-gold metallic orbital bezel with volumetric radial bloom.
+ */
 @Composable
 fun DoomSplashEmblem(
     modifier: Modifier = Modifier
 ) {
     val pal = LocalDoomPalette.current
-    val transition = rememberInfiniteTransition(label = "doomSplashPulse")
+    val transition = rememberInfiniteTransition(label = "doomSplashOrbit")
     val pulse by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
@@ -415,75 +439,103 @@ fun DoomSplashEmblem(
         ),
         label = "pulse"
     )
-    Canvas(modifier = modifier.size(168.dp)) {
-        val cx = size.width / 2f
-        val cy = size.height / 2f
-        val maxR = size.minDimension * 0.45f
+    val rotation by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 16000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "rotation"
+    )
 
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(pal.pri.copy(alpha = 0.24f + pulse * 0.14f), Color.Transparent),
+    Box(
+        modifier = modifier.size(216.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val maxR = size.minDimension * 0.48f
+
+            // Volumetric cyan aura
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(pal.pri.copy(alpha = 0.28f + pulse * 0.14f), pal.priGhost.copy(alpha = 0.12f), Color.Transparent),
+                    center = Offset(cx, cy),
+                    radius = maxR * 1.05f
+                ),
+                radius = maxR * 1.05f,
+                center = Offset(cx, cy)
+            )
+
+            // Subtle outer metallic ring
+            drawCircle(
+                color = pal.borderB.copy(alpha = 0.6f),
+                radius = maxR * 0.90f,
                 center = Offset(cx, cy),
-                radius = maxR * 1.1f
-            ),
-            radius = maxR * 1.1f,
-            center = Offset(cx, cy)
-        )
+                style = Stroke(width = 1.dp.toPx())
+            )
 
-        // Outer segmented armor ring
-        val ringR = maxR * 0.88f
-        val arcSize = Size(ringR * 2f, ringR * 2f)
-        val topLeft = Offset(cx - ringR, cy - ringR)
-        for (i in 0 until 4) {
-            drawArc(
-                color = if (i % 2 == 0) pal.pri else pal.acc2.copy(alpha = 0.7f),
-                startAngle = i * 90f + 12f + pulse * 6f,
-                sweepAngle = 66f,
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Butt)
+            // Rotating segmented cyan & champagne-gold bezel arcs
+            val ringR = maxR * 0.90f
+            val arcSize = Size(ringR * 2f, ringR * 2f)
+            val topLeft = Offset(cx - ringR, cy - ringR)
+            for (i in 0 until 4) {
+                drawArc(
+                    color = if (i % 2 == 0) pal.pri else pal.acc2.copy(alpha = 0.85f),
+                    startAngle = i * 90f + rotation + 14f,
+                    sweepAngle = 58f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
+                )
+            }
+
+            // Counter-rotating fine inner halo
+            val innerR = maxR * 0.81f
+            val innerSize = Size(innerR * 2f, innerR * 2f)
+            val innerTL = Offset(cx - innerR, cy - innerR)
+            for (i in 0 until 6) {
+                drawArc(
+                    color = pal.acc.copy(alpha = 0.38f),
+                    startAngle = i * 60f - rotation * 0.6f,
+                    sweepAngle = 32f,
+                    useCenter = false,
+                    topLeft = innerTL,
+                    size = innerSize,
+                    style = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round)
+                )
+            }
+        }
+
+        // Supplied DOOM identity artwork framed cleanly inside a rounded metallic squircle
+        Box(
+            modifier = Modifier
+                .size(152.dp)
+                .shadow(
+                    elevation = 16.dp,
+                    shape = RoundedCornerShape(34.dp),
+                    ambientColor = pal.pri.copy(alpha = 0.45f),
+                    spotColor = pal.shadowColor
+                )
+                .clip(RoundedCornerShape(34.dp))
+                .background(pal.obsidianVoid)
+                .border(
+                    width = 1.5.dp,
+                    brush = Brush.linearGradient(
+                        colors = listOf(pal.pri.copy(alpha = 0.9f), pal.edgeLight.copy(alpha = 0.55f), pal.acc2.copy(alpha = 0.7f))
+                    ),
+                    shape = RoundedCornerShape(34.dp)
+                )
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.doom_identity_emblem),
+                contentDescription = "DOOM AI Assistant emblem",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
             )
         }
-
-        // Hexagonal Latverian crest
-        val hexR = maxR * 0.62f
-        val hexPath = Path()
-        for (i in 0 until 6) {
-            val angle = (i * 60.0 - 90.0) * PI / 180.0
-            val x = cx + (hexR * cos(angle)).toFloat()
-            val y = cy + (hexR * sin(angle)).toFloat()
-            if (i == 0) hexPath.moveTo(x, y) else hexPath.lineTo(x, y)
-        }
-        hexPath.close()
-        drawPath(hexPath, color = pal.panel2.copy(alpha = 0.92f))
-        drawPath(hexPath, color = pal.pri.copy(alpha = 0.85f), style = Stroke(width = 1.8.dp.toPx()))
-
-        // Inner mask slit / twin optical emitters
-        val eyeY = cy - maxR * 0.06f
-        val eyeW = maxR * 0.22f
-        val eyeH = maxR * 0.08f
-        val leftEye = Path().apply {
-            moveTo(cx - maxR * 0.30f, eyeY - eyeH * 0.6f)
-            lineTo(cx - maxR * 0.08f, eyeY)
-            lineTo(cx - maxR * 0.26f, eyeY + eyeH)
-            close()
-        }
-        val rightEye = Path().apply {
-            moveTo(cx + maxR * 0.30f, eyeY - eyeH * 0.6f)
-            lineTo(cx + maxR * 0.08f, eyeY)
-            lineTo(cx + maxR * 0.26f, eyeY + eyeH)
-            close()
-        }
-        drawPath(leftEye, color = pal.pri.copy(alpha = 0.78f + pulse * 0.22f))
-        drawPath(rightEye, color = pal.pri.copy(alpha = 0.78f + pulse * 0.22f))
-
-        // Vertical spine notch
-        drawLine(
-            color = pal.borderB,
-            start = Offset(cx, cy - maxR * 0.42f),
-            end = Offset(cx, cy + maxR * 0.42f),
-            strokeWidth = 1.2.dp.toPx()
-        )
     }
 }

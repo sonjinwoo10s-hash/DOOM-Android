@@ -19,6 +19,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 
+val OxaniumFontFamily = FontFamily(
+    Font(R.font.oxanium, FontWeight.Normal),
+    Font(R.font.oxanium, FontWeight.Medium),
+    Font(R.font.oxanium, FontWeight.SemiBold),
+    Font(R.font.oxanium, FontWeight.Bold)
+)
+
+val OutfitFontFamily = FontFamily(
+    Font(R.font.outfit, FontWeight.Light),
+    Font(R.font.outfit, FontWeight.Normal),
+    Font(R.font.outfit, FontWeight.Medium),
+    Font(R.font.outfit, FontWeight.SemiBold),
+    Font(R.font.outfit, FontWeight.Bold)
+)
+
 val SpaceGroteskFontFamily = FontFamily(
     Font(R.font.space_grotesk, FontWeight.Normal),
     Font(R.font.space_grotesk, FontWeight.Medium),
@@ -34,55 +49,70 @@ val JetBrainsMonoFontFamily = FontFamily(
 )
 
 /**
- * Palette directly mirroring the Doom Special colors from gui/theme.py:
- * green-black surfaces, glowing emerald primary, antique brass thinking accent.
+ * Luxury Obsidian & Electric Cyan design token palette inspired by the DOOM AI Assistant emblem:
+ * deep obsidian voids, brushed gunmetal surfaces, crisp titanium typography, controlled cyan bloom,
+ * and subtle champagne-gold secondary accents.
+ *
+ * Keeps legacy field names (`bg`, `panel`, `pri`, `acc2`, etc.) for seamless compatibility across
+ * existing screens while adding depth/glass/metallic tokens for layered UI surfaces.
  */
 @Immutable
 data class DoomPalette(
-    val bg: Color = Color(0xFF040807),
-    val panel: Color = Color(0xFF09110E),
-    val panel2: Color = Color(0xFF0D1813),
-    val border: Color = Color(0xFF1B3429),
-    val borderB: Color = Color(0xFF386C53),
-    val borderA: Color = Color(0xFF294D3C),
-    val pri: Color = Color(0xFF59E59C),
-    val priDim: Color = Color(0xFF359E69),
-    val priGhost: Color = Color(0xFF132B20),
-    val acc: Color = Color(0xFF9CF8B5),     // speaking
-    val acc2: Color = Color(0xFFE4BA75),    // thinking (antique brass)
-    val green: Color = Color(0xFF52D79D),   // listening
-    val greenDim: Color = Color(0xFF247C54),
-    val red: Color = Color(0xFFFF4D5E),     // fault / alert
-    val muted: Color = Color(0xFF9AA0AB),   // dead steel
-    val text: Color = Color(0xFFD6D9DE),
-    val textDim: Color = Color(0xFF7B7F88),
-    val textMed: Color = Color(0xFFA4A8B1),
-    val white: Color = Color(0xFFF2F2F4),
-    val dark: Color = Color(0xFF050C08),
-    val barBg: Color = Color(0xFF13251D),
-    val steelDark: Color = Color(0xFF121317),
-    val gunmetal: Color = Color(0xFF2A2C33),
-    val steel: Color = Color(0xFF5D616B),
-    val steelLight: Color = Color(0xFF9AA0AB),
-    val steelHigh: Color = Color(0xFFD5D9E0)
+    val bg: Color = Color(0xFF05080D),           // Deep Obsidian Black
+    val panel: Color = Color(0xFF0B111A),        // Graphite Black surface
+    val panel2: Color = Color(0xFF111A26),       // Elevated Gunmetal surface
+    val border: Color = Color(0xFF1E2D3F),       // Gunmetal hairline border
+    val borderB: Color = Color(0xFF2E4963),      // Refined metallic edge
+    val borderA: Color = Color(0xFF243A50),      // Ambient bevel edge
+    val pri: Color = Color(0xFF00D4FF),          // Electric Cyan primary
+    val priDim: Color = Color(0xFF0B8FB3),       // Controlled cyan dim
+    val priGhost: Color = Color(0xFF082230),     // Deep cyan tint container
+    val acc: Color = Color(0xFF7BE8FF),          // Speaking luminous ice-cyan
+    val acc2: Color = Color(0xFFE5B95C),         // Thinking / premium champagne gold
+    val green: Color = Color(0xFF12DB93),        // Listening / verified emerald
+    val greenDim: Color = Color(0xFF0C6E4D),     // Muted emerald
+    val red: Color = Color(0xFFFF4A5E),          // Fault / alert crimson
+    val muted: Color = Color(0xFF8C9BB0),        // Dead brushed steel
+    val text: Color = Color(0xFFDCE5F0),         // Primary readable titanium body
+    val textDim: Color = Color(0xFF71839B),      // Subtle metadata / caption
+    val textMed: Color = Color(0xFF9DB0C7),      // Secondary titanium body
+    val white: Color = Color(0xFFF4F8FC),        // Titanium White
+    val dark: Color = Color(0xFF020408),         // Void black ink on glowing buttons
+    val barBg: Color = Color(0xFF142233),        // Track background
+    val steelDark: Color = Color(0xFF0E141D),
+    val gunmetal: Color = Color(0xFF1F2B3A),
+    val steel: Color = Color(0xFF47576C),
+    val steelLight: Color = Color(0xFF93A5BC),
+    val steelHigh: Color = Color(0xFFD7E2EE),
+    // Extended luxury depth, glass, and lighting tokens
+    val obsidianVoid: Color = Color(0xFF030509),
+    val glassFill: Color = Color(0xD90C131D),
+    val glassFillElevated: Color = Color(0xE6121C2A),
+    val glassBorder: Color = Color(0x337BE8FF),
+    val edgeLight: Color = Color(0x28F4F8FC),
+    val innerShadow: Color = Color(0x66000000),
+    val metallicTop: Color = Color(0xFF1B2736),
+    val metallicBottom: Color = Color(0xFF0B111A),
+    val cyanBloom: Color = Color(0x2E00D4FF),
+    val shadowColor: Color = Color(0xB3000000)
 )
 
-const val DEFAULT_ACCENT_HEX = "#59e59c"
+const val DEFAULT_ACCENT_HEX = "#00d4ff"
 
 val AccentPresets: List<Pair<String, String>> = listOf(
-    "Emerald" to "#59e59c",
-    "Brass" to "#e4ba75",
-    "Arc Cyan" to "#3bd4ff",
-    "Crimson" to "#ff4d5e",
-    "Ultraviolet" to "#a77bff",
-    "Steel" to "#9aa0ab"
+    "Arc Cyan" to "#00d4ff",
+    "Gold" to "#e5b95c",
+    "Emerald" to "#12db93",
+    "Titanium" to "#a8bad0",
+    "Ultraviolet" to "#9b7bff",
+    "Crimson" to "#ff4a5e"
 )
 
 private val BaseDoomPalette = DoomPalette()
 
 /**
- * Re-derives the hue-linked palette from a user-selected accent hex,
- * preserving brightness/saturation ratios exactly like gui/theme.py:apply_ui_accent.
+ * Re-derives the hue-linked obsidian-metallic palette from any user-selected accent hex,
+ * preserving contrast, metallic neutrality, and luxury dark depth ratios.
  */
 fun deriveDoomPalette(accentHex: String): DoomPalette {
     val clean = accentHex.trim()
@@ -91,12 +121,12 @@ fun deriveDoomPalette(accentHex: String): DoomPalette {
 
     val baseHsv = FloatArray(3)
     val accHsv = FloatArray(3)
-    AndroidColor.colorToHSV(0xFF59E59C.toInt(), baseHsv)
+    AndroidColor.colorToHSV(0xFF00D4FF.toInt(), baseHsv)
     AndroidColor.colorToHSV(parsed, accHsv)
     val hueDelta = accHsv[0] - baseHsv[0]
-    val desaturate = accHsv[1] < 0.08f
+    val desaturate = accHsv[1] < 0.14f
 
-    fun shift(color: Color): Color {
+    fun shift(color: Color, preserveSaturation: Boolean = false): Color {
         val hsv = FloatArray(3)
         val argb = AndroidColor.argb(
             (color.alpha * 255).toInt(),
@@ -106,8 +136,10 @@ fun deriveDoomPalette(accentHex: String): DoomPalette {
         )
         AndroidColor.colorToHSV(argb, hsv)
         hsv[0] = (hsv[0] + hueDelta + 360f) % 360f
-        if (desaturate) hsv[1] = hsv[1] * 0.15f
-        return Color(AndroidColor.HSVToColor(hsv))
+        if (desaturate && !preserveSaturation) hsv[1] = hsv[1] * 0.14f
+        else if (desaturate) hsv[1] = hsv[1] * 0.25f
+        val shifted = AndroidColor.HSVToColor((color.alpha * 255).toInt(), hsv)
+        return Color(shifted)
     }
 
     return BaseDoomPalette.copy(
@@ -117,11 +149,18 @@ fun deriveDoomPalette(accentHex: String): DoomPalette {
         border = shift(BaseDoomPalette.border),
         borderB = shift(BaseDoomPalette.borderB),
         borderA = shift(BaseDoomPalette.borderA),
-        pri = shift(BaseDoomPalette.pri),
+        pri = shift(BaseDoomPalette.pri, preserveSaturation = true),
         priDim = shift(BaseDoomPalette.priDim),
         priGhost = shift(BaseDoomPalette.priGhost),
+        acc = shift(BaseDoomPalette.acc, preserveSaturation = true),
         dark = shift(BaseDoomPalette.dark),
-        barBg = shift(BaseDoomPalette.barBg)
+        barBg = shift(BaseDoomPalette.barBg),
+        glassFill = shift(BaseDoomPalette.glassFill),
+        glassFillElevated = shift(BaseDoomPalette.glassFillElevated),
+        glassBorder = shift(BaseDoomPalette.glassBorder, preserveSaturation = true),
+        cyanBloom = shift(BaseDoomPalette.cyanBloom, preserveSaturation = true),
+        metallicTop = shift(BaseDoomPalette.metallicTop),
+        metallicBottom = shift(BaseDoomPalette.metallicBottom)
     )
 }
 
@@ -129,71 +168,73 @@ val LocalDoomPalette = staticCompositionLocalOf { BaseDoomPalette }
 
 val DoomTypography = Typography(
     displayLarge = TextStyle(
-        fontFamily = SpaceGroteskFontFamily,
-        fontWeight = FontWeight.Light,
+        fontFamily = OxaniumFontFamily,
+        fontWeight = FontWeight.Bold,
         fontSize = 32.sp,
-        lineHeight = 36.sp,
-        letterSpacing = 3.sp
+        lineHeight = 38.sp,
+        letterSpacing = 2.8.sp
     ),
     headlineMedium = TextStyle(
-        fontFamily = SpaceGroteskFontFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
-        letterSpacing = 2.sp
+        fontFamily = OxaniumFontFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 21.sp,
+        lineHeight = 27.sp,
+        letterSpacing = 2.0.sp
     ),
     titleMedium = TextStyle(
-        fontFamily = SpaceGroteskFontFamily,
+        fontFamily = OxaniumFontFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
         lineHeight = 20.sp,
         letterSpacing = 1.4.sp
     ),
     titleSmall = TextStyle(
-        fontFamily = JetBrainsMonoFontFamily,
+        fontFamily = OxaniumFontFamily,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 11.sp,
+        fontSize = 12.sp,
         lineHeight = 16.sp,
-        letterSpacing = 1.6.sp
+        letterSpacing = 1.5.sp
     ),
     bodyLarge = TextStyle(
-        fontFamily = SpaceGroteskFontFamily,
+        fontFamily = OutfitFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 15.sp,
-        lineHeight = 22.sp
+        lineHeight = 22.sp,
+        letterSpacing = 0.1.sp
     ),
     bodyMedium = TextStyle(
-        fontFamily = SpaceGroteskFontFamily,
+        fontFamily = OutfitFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 13.sp,
-        lineHeight = 19.sp
+        fontSize = 13.5.sp,
+        lineHeight = 19.5.sp,
+        letterSpacing = 0.1.sp
     ),
     bodySmall = TextStyle(
-        fontFamily = JetBrainsMonoFontFamily,
+        fontFamily = OutfitFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 11.sp,
-        lineHeight = 15.sp
+        fontSize = 12.sp,
+        lineHeight = 16.5.sp
     ),
     labelLarge = TextStyle(
         fontFamily = JetBrainsMonoFontFamily,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        letterSpacing = 1.2.sp
+        fontSize = 11.5.sp,
+        lineHeight = 15.sp,
+        letterSpacing = 1.1.sp
     ),
     labelSmall = TextStyle(
         fontFamily = JetBrainsMonoFontFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 10.sp,
         lineHeight = 13.sp,
-        letterSpacing = 1.1.sp
+        letterSpacing = 1.0.sp
     )
 )
 
 val DoomShapes = Shapes(
-    small = RoundedCornerShape(2.dp),
-    medium = RoundedCornerShape(4.dp),
-    large = RoundedCornerShape(8.dp)
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(18.dp)
 )
 
 @Composable

@@ -1,6 +1,10 @@
 name: Android Production Release
 
 on:
+  workflow_run:
+    workflows: ["Android CI / CD"]
+    types: [completed]
+    branches: [ main ]
   workflow_dispatch:
     inputs:
       release_type:
@@ -21,24 +25,92 @@ permissions:
   contents: write
 
 jobs:
+  release-guard:
+    name: Evaluate Release Trigger & Commit Safety
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main'
+      )
+    outputs:
+      should_release: ${{ steps.guard.outputs.should_release }}
+      commit_sha: ${{ steps.guard.outputs.commit_sha }}
+      release_type: ${{ steps.guard.outputs.release_type }}
+      target_branch: ${{ steps.guard.outputs.target_branch }}
+
+    steps:
+      - name: Checkout Exact Verified Commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Fetch Git Tags
+        run: git fetch --tags origin
+
+      - name: Prevent Release Loops & Duplicate Tag Runs
+        id: guard
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_RELEASE_TYPE: ${{ inputs.release_type }}
+          WORKFLOW_RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          COMMIT_SHA=$(git rev-parse HEAD)
+          COMMIT_MSG=$(git log -1 --pretty=%B "$COMMIT_SHA")
+          SUBJECT=$(git log -1 --pretty=%s "$COMMIT_SHA")
+          TARGET_BRANCH="${WORKFLOW_RUN_BRANCH:-${REF_NAME:-main}}"
+          REL_TYPE="${INPUT_RELEASE_TYPE:-patch}"
+
+          echo "commit_sha=$COMMIT_SHA" >> "$GITHUB_OUTPUT"
+          echo "release_type=$REL_TYPE" >> "$GITHUB_OUTPUT"
+          echo "target_branch=$TARGET_BRANCH" >> "$GITHUB_OUTPUT"
+
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            case "$SUBJECT" in
+              "chore(release):"*)
+                echo "Skipping automated release for ledger commit: $SUBJECT"
+                echo "should_release=false" >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+            esac
+            if printf '%s' "$COMMIT_MSG" | grep -q '\[skip ci\]'; then
+              echo "Skipping automated release for [skip ci] commit."
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            EXISTING_TAGS=$(git tag --points-at "$COMMIT_SHA" 'v*' | head -n 1 || true)
+            if [ -n "$EXISTING_TAGS" ]; then
+              echo "Commit $COMMIT_SHA is already tagged as $EXISTING_TAGS; skipping duplicate automatic release."
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+          echo "Approved commit $COMMIT_SHA for $REL_TYPE release onto $TARGET_BRANCH."
+
   publish-release:
-    name: Build, Verify & Publish Signed Release
+    name: Build, Verify & Publish APK-Only Release
+    needs: release-guard
+    if: needs.release-guard.outputs.should_release == 'true'
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout Repository (Full History)
+      - name: Checkout Repository (Exact Verified Commit)
         uses: actions/checkout@v4
         with:
+          ref: ${{ needs.release-guard.outputs.commit_sha }}
           fetch-depth: 0
 
-      - name: Fetch Git Tags (No Overwrite)
-        run: git fetch --tags origin
-
-      - name: Record Build Commit SHA
-        id: build_ref
+      - name: Fetch Git Tags & Main (No Overwrite)
         run: |
-          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "Building exact commit: $(git rev-parse HEAD)"
+          git fetch --tags origin
+          git fetch origin "${{ needs.release-guard.outputs.target_branch }}"
 
       - name: Validate Production Signing & Fingerprint Secrets
         env:
@@ -75,14 +147,11 @@ jobs:
       - name: Verify Installed Android SDK Components
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
-          echo "ANDROID_HOME=${ANDROID_HOME:-unset}"
-          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-unset}"
           SDKMANAGER=$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name "sdkmanager" 2>/dev/null | sort | tail -n 1 || true)
           if [ -z "$SDKMANAGER" ]; then
             echo "ERROR: sdkmanager not found under $SDK_ROOT/cmdline-tools."
             exit 1
           fi
-          echo "Using sdkmanager: $SDKMANAGER"
           "$SDKMANAGER" --list_installed
           for req in \
             "$SDK_ROOT/platform-tools/adb" \
@@ -110,7 +179,7 @@ jobs:
         run: |
           python3 scripts/release/release_manager.py allocate \
             --ledger release/version-ledger.json \
-            --release-type "${{ inputs.release_type }}" \
+            --release-type "${{ needs.release-guard.outputs.release_type }}" \
             --repo "${{ github.repository }}"
 
       - name: Run Release Gate Unit Tests
@@ -181,14 +250,14 @@ jobs:
               headers={"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}", "User-Agent": "DOOM-Release"}
           )
           with urllib.request.urlopen(req, timeout=20) as resp:
-              releases = [r for r in json.loads(resp.read().decode()) if not r.get("draft", False)]
+              releases = [r for r in json.loads(resp.read().decode()) if not r.get("draft", False) and not r.get("prerelease", False)]
           url = ""
           for rel in releases:
-              for asset in rel.get("assets", []):
-                  if asset.get("name", "").endswith(".apk"):
-                      url = asset.get("browser_download_url", "")
-                      break
-              if url:
+              assets = [a for a in rel.get("assets", []) if a.get("name", "").endswith(".apk")]
+              preferred = [a for a in assets if a.get("name") == "DOOM-Android.apk"]
+              chosen = preferred[0] if preferred else (assets[0] if assets else None)
+              if chosen and chosen.get("browser_download_url"):
+                  url = chosen["browser_download_url"]
                   break
           out = os.environ["GITHUB_OUTPUT"]
           if url:
@@ -217,11 +286,17 @@ jobs:
         if: always()
         run: rm -f /tmp/release.keystore /tmp/prev-release.apk
 
-      - name: Generate Checksums & Final Metadata Bundle
+      - name: Stage Single Official APK-Only Release Asset
         run: |
-          cp app/build/outputs/apk/release/app-release.apk release-artifacts/DOOM-Android-release.apk
-          (cd release-artifacts && sha256sum DOOM-Android-release.apk release-metadata.json > SHA256SUMS.txt)
-          cat release-artifacts/SHA256SUMS.txt
+          rm -rf release-publish
+          mkdir -p release-publish
+          cp app/build/outputs/apk/release/app-release.apk release-publish/DOOM-Android.apk
+          ls -lh release-publish/DOOM-Android.apk
+          COUNT=$(find release-publish -maxdepth 1 -type f | wc -l)
+          if [ "$COUNT" -ne 1 ]; then
+            echo "ERROR: Expected exactly 1 release asset in release-publish/, found $COUNT."
+            exit 1
+          fi
 
       - name: Second Pre-Publish Concurrency & Monotonicity Check
         env:
@@ -234,11 +309,13 @@ jobs:
             --expected-version-code "${{ steps.allocate.outputs.next_version_code }}" \
             --repo "${{ github.repository }}"
 
-      - name: Record Permanent Version Ledger, Commit, & Push Annotated Tag
+      - name: Record Permanent Version Ledger, Update README & Push Annotated Tag
         env:
           NEXT_TAG: ${{ steps.allocate.outputs.next_tag }}
-          BUILD_SHA: ${{ steps.build_ref.outputs.commit_sha }}
-          RELEASE_TYPE: ${{ inputs.release_type }}
+          BUILD_SHA: ${{ needs.release-guard.outputs.commit_sha }}
+          RELEASE_TYPE: ${{ needs.release-guard.outputs.release_type }}
+          TARGET_BRANCH: ${{ needs.release-guard.outputs.target_branch }}
+          RELEASE_DATE_UTC: ${{ steps.verify_apk.outputs.release_date_utc }}
         run: |
           if git rev-parse -q --verify "refs/tags/${NEXT_TAG}" >/dev/null; then
             echo "ERROR: Tag ${NEXT_TAG} already exists locally. Aborting."
@@ -258,12 +335,19 @@ jobs:
             --git-tag "${NEXT_TAG}" \
             --release-type "${RELEASE_TYPE}"
 
-          git add release/version-ledger.json
+          python3 scripts/release/release_manager.py update-readme \
+            --readme readme.md \
+            --verify-json release-artifacts/release-metadata.json \
+            --git-tag "${NEXT_TAG}" \
+            --published-date "${RELEASE_DATE_UTC}" \
+            --repo "${{ github.repository }}"
+
+          git add release/version-ledger.json readme.md
           git commit -m "chore(release): record ${NEXT_TAG} (versionCode ${{ steps.allocate.outputs.next_version_code }}) [skip ci]"
-          git push origin "HEAD:${GITHUB_REF_NAME}"
+          git push origin "HEAD:${TARGET_BRANCH}"
           git push origin "refs/tags/${NEXT_TAG}"
 
-      - name: Create GitHub Release & Upload Verified Assets
+      - name: Create & Publish Official APK-Only GitHub Release
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -273,19 +357,43 @@ jobs:
           body: |
             ## DOOM Android ${{ steps.allocate.outputs.next_tag }}
 
+            ### Direct Download
+            - **APK Download:** https://github.com/${{ github.repository }}/releases/latest/download/DOOM-Android.apk
+            - **Asset Name:** `DOOM-Android.apk` (production-signed APK-only release)
+
+            ### Release Verification & Metadata
             - **Application ID:** `com.aistudio.doctordoom.xvrktm`
             - **Version Name:** `${{ steps.allocate.outputs.next_version_name }}`
             - **Version Code:** `${{ steps.allocate.outputs.next_version_code }}` (previous max: `${{ steps.allocate.outputs.previous_max_version_code }}`)
-            - **Build Commit:** `${{ steps.build_ref.outputs.commit_sha }}`
+            - **Release Date (UTC):** `${{ steps.verify_apk.outputs.release_date_utc }}`
+            - **Build Commit:** `${{ needs.release-guard.outputs.commit_sha }}`
             - **minSdk / targetSdk:** `24` / `36`
             - **Packaged ABIs:** `${{ steps.verify_apk.outputs.abis }}`
             - **Signing Cert SHA-256:** `${{ steps.verify_apk.outputs.signing_cert_sha256 }}`
             - **APK File Size:** `${{ steps.verify_apk.outputs.apk_size }}` bytes
             - **APK SHA-256:** `${{ steps.verify_apk.outputs.apk_sha256 }}`
             - **Update Compatibility Install Test:** `${{ steps.update_compat.outputs.update_compat_status }}` (${{ steps.update_compat.outputs.update_compat_detail }})
-          files: |
-            release-artifacts/DOOM-Android-release.apk
-            release-artifacts/SHA256SUMS.txt
-            release-artifacts/release-metadata.json
+          files: release-publish/DOOM-Android.apk
           draft: false
           prerelease: false
+          make_latest: "true"
+
+      - name: Verify Published APK-Only Release & Direct Download URL
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEXT_TAG: ${{ steps.allocate.outputs.next_tag }}
+          APK_SIZE: ${{ steps.verify_apk.outputs.apk_size }}
+        run: |
+          python3 scripts/release/release_manager.py verify-release-assets \
+            --repo "${{ github.repository }}" \
+            --tag "$NEXT_TAG" \
+            --expected-asset "DOOM-Android.apk" \
+            --expected-size "$APK_SIZE"
+
+          DIRECT_URL="https://github.com/${{ github.repository }}/releases/latest/download/DOOM-Android.apk"
+          HTTP_CODE=$(curl -sS -L --max-redirs 5 --range 0-0 -o /dev/null -w '%{http_code}' "$DIRECT_URL")
+          echo "Direct download URL ($DIRECT_URL) returned HTTP $HTTP_CODE"
+          if [ "$HTTP_CODE" != "200" ] && [ "$HTTP_CODE" != "206" ]; then
+            echo "ERROR: Expected HTTP 200/206 from $DIRECT_URL, got $HTTP_CODE."
+            exit 1
+          fi

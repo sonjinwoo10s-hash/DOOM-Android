@@ -258,10 +258,12 @@ class GitHubReleaseApi(
         internal fun selectApkAsset(assets: List<ReleaseAssetInfo>): ReleaseAssetInfo? {
             val apks = assets.filter {
                 it.name.endsWith(".apk", ignoreCase = true) &&
-                    !it.name.contains("unsigned", ignoreCase = true)
+                    !it.name.contains("unsigned", ignoreCase = true) &&
+                    !it.name.contains("debug", ignoreCase = true)
             }
             return apks.firstOrNull { it.name.equals(UpdateConfig.PREFERRED_APK_ASSET, ignoreCase = true) }
                 ?: apks.firstOrNull { it.name.equals(UpdateConfig.FALLBACK_APK_ASSET, ignoreCase = true) }
+                ?: apks.firstOrNull { it.name.equals(UpdateConfig.LEGACY_APK_ASSET, ignoreCase = true) }
                 ?: apks.firstOrNull()
         }
 

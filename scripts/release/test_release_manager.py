@@ -19,6 +19,9 @@ from pathlib import Path
 
 from scripts.release.release_manager import (
     KNOWN_DEBUG_CERT_SHA256,
+    README_META_END,
+    README_META_START,
+    RELEASE_APK_ASSET_NAME,
     ApkVerificationResult,
     ReleaseGateError,
     bump_semver,
@@ -28,7 +31,9 @@ from scripts.release.release_manager import (
     normalize_sha256,
     reconcile_and_allocate,
     record_ledger_entry,
+    update_readme_release_metadata,
     verify_apk_gate,
+    verify_release_assets,
 )
 
 
@@ -560,6 +565,113 @@ class ReleaseManagerTestSuite(unittest.TestCase):
         )
         self.assertEqual(res.installTestStatus, "BLOCKED")
         self.assertIn("BLOCKED", res.detail)
+
+    # 16. APK-only asset gate accepts exactly one DOOM-Android.apk asset
+    def test_16_verify_release_assets_accepts_single_apk(self) -> None:
+        result = verify_release_assets(
+            assets=[
+                {
+                    "name": RELEASE_APK_ASSET_NAME,
+                    "size": 83_376_575,
+                    "browser_download_url": "https://github.com/sonjinwoo10s-hash/DOOM-Android/releases/download/v1.0.1/DOOM-Android.apk",
+                }
+            ],
+            expected_size_bytes=83_376_575,
+        )
+        self.assertEqual(result["name"], "DOOM-Android.apk")
+        self.assertEqual(
+            result["latestDirectUrl"],
+            "https://github.com/sonjinwoo10s-hash/DOOM-Android/releases/latest/download/DOOM-Android.apk",
+        )
+
+    # 17. APK-only asset gate rejects extra files (SHA256SUMS.txt, metadata JSON, ZIP, AAB)
+    def test_17_verify_release_assets_rejects_extra_or_non_apk_assets(self) -> None:
+        with self.assertRaises(ReleaseGateError):
+            verify_release_assets(
+                assets=[
+                    {
+                        "name": "DOOM-Android.apk",
+                        "size": 1024,
+                        "browser_download_url": "https://github.com/sonjinwoo10s-hash/DOOM-Android/releases/download/v1.0.1/DOOM-Android.apk",
+                    },
+                    {
+                        "name": "SHA256SUMS.txt",
+                        "size": 128,
+                        "browser_download_url": "https://github.com/sonjinwoo10s-hash/DOOM-Android/releases/download/v1.0.1/SHA256SUMS.txt",
+                    },
+                ]
+            )
+        with self.assertRaises(ReleaseGateError):
+            verify_release_assets(
+                assets=[
+                    {
+                        "name": "DOOM-Android-release.apk",
+                        "size": 1024,
+                        "browser_download_url": "https://github.com/sonjinwoo10s-hash/DOOM-Android/releases/download/v1.0.1/DOOM-Android-release.apk",
+                    }
+                ]
+            )
+        with self.assertRaises(ReleaseGateError):
+            verify_release_assets(
+                assets=[
+                    {
+                        "name": "DOOM-Android.aab",
+                        "size": 1024,
+                        "browser_download_url": "https://github.com/sonjinwoo10s-hash/DOOM-Android/releases/download/v1.0.1/DOOM-Android.aab",
+                    }
+                ]
+            )
+
+    # 18. APK-only asset gate rejects draft, prerelease, wrong size, and Actions artifact URLs
+    def test_18_verify_release_assets_rejects_draft_prerelease_size_and_artifact_url(self) -> None:
+        valid_asset = [
+            {
+                "name": "DOOM-Android.apk",
+                "size": 2048,
+                "browser_download_url": "https://github.com/sonjinwoo10s-hash/DOOM-Android/releases/download/v1.0.1/DOOM-Android.apk",
+            }
+        ]
+        with self.assertRaises(ReleaseGateError):
+            verify_release_assets(valid_asset, draft=True)
+        with self.assertRaises(ReleaseGateError):
+            verify_release_assets(valid_asset, prerelease=True)
+        with self.assertRaises(ReleaseGateError):
+            verify_release_assets(valid_asset, expected_size_bytes=4096)
+        with self.assertRaises(ReleaseGateError):
+            verify_release_assets(
+                [
+                    {
+                        "name": "DOOM-Android.apk",
+                        "size": 2048,
+                        "browser_download_url": "https://github.com/sonjinwoo10s-hash/DOOM-Android/actions/artifacts/999/zip",
+                    }
+                ]
+            )
+
+    # 19. README metadata updater replaces only marked block
+    def test_19_update_readme_release_metadata_updates_only_markers(self) -> None:
+        readme = self.tmp_dir / "readme.md"
+        readme.write_text(
+            f"# Header\n\n{README_META_START}\nold placeholder\n{README_META_END}\n\n## Footer\nKeep me.\n",
+            encoding="utf-8",
+        )
+        changed = update_readme_release_metadata(
+            readme_path=readme,
+            version_name="1.0.1",
+            version_code=2,
+            release_date_utc="2026-12-30",
+            tag_name="v1.0.1",
+            apk_sha256="a" * 64,
+            apk_size_bytes=2 * 1024 * 1024,
+        )
+        self.assertTrue(changed)
+        content = readme.read_text(encoding="utf-8")
+        self.assertIn("`v1.0.1`", content)
+        self.assertIn("`2`", content)
+        self.assertIn("`2026-12-30`", content)
+        self.assertIn("releases/latest/download/DOOM-Android.apk", content)
+        self.assertIn("Keep me.", content)
+        self.assertNotIn("old placeholder", content)
 
 
 if __name__ == "__main__":

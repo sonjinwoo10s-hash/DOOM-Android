@@ -2,6 +2,36 @@
 
 Native Kotlin + Jetpack Compose personal AI assistant built from `sonjinwoo10s-hash/DOOM-Android`, derived from upstream `ProjectJarvisTech/DOOM` (CC BY-NC 4.0, `Copyright (c) 2026 FatihMakes`).
 
+## Download DOOM APK
+
+Official stable releases distribute a single production-signed APK asset: **`DOOM-Android.apk`**.
+
+- **Direct Download (Latest Stable):** https://github.com/sonjinwoo10s-hash/DOOM-Android/releases/latest/download/DOOM-Android.apk
+- **All Official Releases:** https://github.com/sonjinwoo10s-hash/DOOM-Android/releases
+
+<!-- DOOM_RELEASE_META_START -->
+- **Latest Version:** `Pending first published production release` (ledger baseline `1.0.0`)
+- **Version Code:** `1` (baseline; automatically incremented on every published release)
+- **Release Date (UTC):** `Not yet published`
+- **Direct APK Download:** [`DOOM-Android.apk`](https://github.com/sonjinwoo10s-hash/DOOM-Android/releases/latest/download/DOOM-Android.apk)
+- **Distribution Asset:** Single production-signed binary (`DOOM-Android.apk`)
+<!-- DOOM_RELEASE_META_END -->
+
+> **Automated Publishing Note:** This metadata block is updated automatically by `.github/workflows/android-release.yml` when a production-signed release is published from `main`. Do not treat GitHub's automatically generated Source code ZIP/TAR links as release APK assets.
+
+### Installation Requirements
+- **Android OS:** Android 7.0+ (`minSdk 24`), targeting Android 16 (`targetSdk 36`).
+- **CPU Architecture:** `arm64-v8a` or `x86_64`.
+- **Permission:** Android **"Install unknown apps"** permission for your browser (initial install) or for DOOM (future in-app OTA updates).
+- **Signature Continuity:** All official releases share the same production signing certificate, so updates install directly over previous versions without losing local data.
+
+### Quick Installation Guide
+1. Download **`DOOM-Android.apk`** from the [direct download link](https://github.com/sonjinwoo10s-hash/DOOM-Android/releases/latest/download/DOOM-Android.apk).
+2. *(Optional integrity check)* Verify its SHA-256 hash matches the **APK SHA-256** value listed inside the GitHub Release description.
+3. Open `DOOM-Android.apk` on your Android device. If prompted, enable **Allow from this source**.
+4. Tap **Install** (or **Update** if upgrading an existing official build).
+5. Subsequent stable updates are detected automatically inside **Controls → Software Updates**, verified against the trusted production signing certificate and SHA-256 checksum, and installed via the Android Package Installer.
+
 ## Current Architecture
 - **UI & Theme:** Jetpack Compose + Material 3, adaptive `NavigationBar` / `NavigationRail`, HUD mask/reactor modes.
 - **Local-First Command Core:** `ArabicNormalizer` + `LocalIntentClassifier` + `PlanValidator` + `PlanExecutor` execute simple Arabic (Egyptian/MSA) and English commands locally without cloud calls.

@@ -31,6 +31,11 @@ HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 # Verified SHA-256 certificate digest of the repository's debug.keystore (`CN=Android Debug, O=Android, C=US`).
 KNOWN_DEBUG_CERT_SHA256 = "4b4ce20ab20cd1f954073fa4700c4ea1bc7989f5c7c2cd6ffdfb01dc1489e592"
 
+RELEASE_APK_ASSET_NAME = "DOOM-Android.apk"
+DEFAULT_GITHUB_REPO = "sonjinwoo10s-hash/DOOM-Android"
+README_META_START = "<!-- DOOM_RELEASE_META_START -->"
+README_META_END = "<!-- DOOM_RELEASE_META_END -->"
+
 
 class ReleaseGateError(RuntimeError):
     """Raised when a mandatory versioning, reconciliation, or signing gate fails."""
@@ -618,6 +623,105 @@ def record_ledger_entry(
     return ledger
 
 
+def verify_release_assets(
+    assets: list[dict[str, Any]],
+    expected_asset_name: str = RELEASE_APK_ASSET_NAME,
+    expected_size_bytes: int | None = None,
+    draft: bool = False,
+    prerelease: bool = False,
+    repo: str = DEFAULT_GITHUB_REPO,
+) -> dict[str, Any]:
+    """Enforce APK-only official GitHub Release invariant (exactly one production APK asset)."""
+    if draft:
+        raise ReleaseGateError("RELEASE PUBLISH GATE FAILED: Release is marked as draft.")
+    if prerelease:
+        raise ReleaseGateError("RELEASE PUBLISH GATE FAILED: Release is marked as prerelease.")
+    if len(assets) != 1:
+        names = [str(a.get("name", "<unnamed>")) for a in assets]
+        raise ReleaseGateError(
+            f"APK-ONLY ASSET GATE FAILED: Expected exactly 1 uploaded asset ('{expected_asset_name}'), found {len(assets)}: {names}."
+        )
+    asset = assets[0]
+    name = str(asset.get("name", "")).strip()
+    if name != expected_asset_name:
+        raise ReleaseGateError(
+            f"APK-ONLY ASSET GATE FAILED: Expected uploaded asset '{expected_asset_name}', found '{name}'."
+        )
+    size = int(asset.get("size", 0) or 0)
+    if size <= 0:
+        raise ReleaseGateError(f"APK-ONLY ASSET GATE FAILED: Uploaded asset '{name}' has invalid size ({size} bytes).")
+    if expected_size_bytes is not None and size != expected_size_bytes:
+        raise ReleaseGateError(
+            f"APK-ONLY ASSET GATE FAILED: Uploaded asset size ({size}) != verified local APK size ({expected_size_bytes})."
+        )
+    dl_url = str(asset.get("browser_download_url", "")).strip()
+    expected_prefix = f"https://github.com/{repo}/releases/download/"
+    if not dl_url.startswith(expected_prefix) or "/actions/artifacts" in dl_url.lower():
+        raise ReleaseGateError(
+            f"APK-ONLY ASSET GATE FAILED: Asset download URL '{dl_url}' is outside '{expected_prefix}'."
+        )
+    return {
+        "name": name,
+        "sizeBytes": size,
+        "downloadUrl": dl_url,
+        "latestDirectUrl": f"https://github.com/{repo}/releases/latest/download/{expected_asset_name}",
+    }
+
+
+def fetch_github_release_by_tag(repo: str, tag: str, token: str | None = None) -> dict[str, Any]:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "DOOM-Android-Release-Gate/1.0",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    url = f"https://api.github.com/repos/{repo}/releases/tags/{tag}"
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace")
+        raise ReleaseGateError(f"GitHub API HTTP {e.code} for release tag '{tag}': {body[:300]}") from e
+    except Exception as e:
+        raise ReleaseGateError(f"GitHub API request failed for release tag '{tag}': {e}") from e
+
+
+def update_readme_release_metadata(
+    readme_path: Path,
+    version_name: str,
+    version_code: int,
+    release_date_utc: str,
+    tag_name: str,
+    apk_sha256: str,
+    apk_size_bytes: int,
+    repo: str = DEFAULT_GITHUB_REPO,
+) -> bool:
+    """Update only the marked release-metadata block inside readme.md."""
+    if not readme_path.is_file():
+        return False
+    text = readme_path.read_text(encoding="utf-8")
+    start_idx = text.find(README_META_START)
+    end_idx = text.find(README_META_END)
+    if start_idx == -1 or end_idx == -1 or end_idx <= start_idx:
+        return False
+    size_mb = apk_size_bytes / (1024 * 1024)
+    direct_url = f"https://github.com/{repo}/releases/latest/download/{RELEASE_APK_ASSET_NAME}"
+    block = (
+        f"{README_META_START}\n"
+        f"- **Latest Version:** `v{version_name}` ([{tag_name}](https://github.com/{repo}/releases/tag/{tag_name}))\n"
+        f"- **Version Code:** `{version_code}`\n"
+        f"- **Release Date (UTC):** `{release_date_utc}`\n"
+        f"- **Direct APK Download:** [`{RELEASE_APK_ASSET_NAME}`]({direct_url})\n"
+        f"- **APK Size:** `{apk_size_bytes}` bytes (`{size_mb:.1f} MB`)\n"
+        f"- **APK SHA-256:** `{apk_sha256}`\n"
+        f"{README_META_END}"
+    )
+    updated = text[:start_idx] + block + text[end_idx + len(README_META_END):]
+    readme_path.write_text(updated, encoding="utf-8")
+    return True
+
+
 def _write_github_output(output_file: str | None, pairs: dict[str, Any]) -> None:
     if not output_file:
         return
@@ -665,6 +769,20 @@ def main(argv: list[str] | None = None) -> int:
     p_rechk.add_argument("--expected-tag", required=True)
     p_rechk.add_argument("--expected-version-code", type=int, required=True)
     p_rechk.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
+
+    p_vrel = sub.add_parser("verify-release-assets", help="Verify published GitHub Release contains exactly one DOOM-Android.apk asset")
+    p_vrel.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", DEFAULT_GITHUB_REPO))
+    p_vrel.add_argument("--tag", required=True)
+    p_vrel.add_argument("--expected-asset", default=RELEASE_APK_ASSET_NAME)
+    p_vrel.add_argument("--expected-size", type=int, default=0)
+    p_vrel.add_argument("--assets-json", default="")
+
+    p_readme = sub.add_parser("update-readme", help="Update the marked Download DOOM APK metadata block in readme.md")
+    p_readme.add_argument("--readme", default="readme.md")
+    p_readme.add_argument("--verify-json", required=True)
+    p_readme.add_argument("--git-tag", required=True)
+    p_readme.add_argument("--published-date", default="")
+    p_readme.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", DEFAULT_GITHUB_REPO))
 
     args = parser.parse_args(argv)
     try:
@@ -718,6 +836,7 @@ def main(argv: list[str] | None = None) -> int:
                     "apk_size": res.apkSizeBytes,
                     "signing_cert_sha256": res.signingCertSha256,
                     "abis": ",".join(res.packagedAbis),
+                    "release_date_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
                 },
             )
             return 0
@@ -777,6 +896,40 @@ def main(argv: list[str] | None = None) -> int:
                 release_type=args.release_type,
             )
             print(f"Recorded {ver.versionName} (code {ver.versionCode}) in {args.ledger}. Total entries: {len(updated['releases'])}.")
+            return 0
+
+        if args.cmd == "verify-release-assets":
+            expected_sz = args.expected_size if args.expected_size > 0 else None
+            if args.assets_json:
+                rel_obj = json.loads(Path(args.assets_json).read_text(encoding="utf-8"))
+            else:
+                rel_obj = fetch_github_release_by_tag(args.repo, args.tag, os.environ.get("GITHUB_TOKEN"))
+            result = verify_release_assets(
+                assets=list(rel_obj.get("assets", [])),
+                expected_asset_name=args.expected_asset,
+                expected_size_bytes=expected_sz,
+                draft=bool(rel_obj.get("draft", False)),
+                prerelease=bool(rel_obj.get("prerelease", False)),
+                repo=args.repo,
+            )
+            print(json.dumps(result, indent=2))
+            return 0
+
+        if args.cmd == "update-readme":
+            ver_data = json.loads(Path(args.verify_json).read_text(encoding="utf-8"))
+            ver = ApkVerificationResult(**ver_data)
+            rel_date = args.published_date.strip() or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            changed = update_readme_release_metadata(
+                readme_path=Path(args.readme),
+                version_name=ver.versionName,
+                version_code=ver.versionCode,
+                release_date_utc=rel_date,
+                tag_name=args.git_tag,
+                apk_sha256=ver.apkSha256,
+                apk_size_bytes=ver.apkSizeBytes,
+                repo=args.repo,
+            )
+            print(f"README metadata updated={changed} for {args.git_tag} (code {ver.versionCode}).")
             return 0
 
     except ReleaseGateError as err:
