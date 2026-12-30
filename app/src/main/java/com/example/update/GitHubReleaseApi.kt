@@ -112,10 +112,10 @@ class GitHubReleaseApi(
         }
 
         val tagName = releaseJson.optString("tag_name", "").trim()
-        if (tagName.isEmpty()) {
+        if (!STRICT_SEMVER_TAG_REGEX.matches(tagName)) {
             return@withContext ReleaseFetchOutcome.Error(
                 UpdateCheckStatus.INVALID_RELEASE,
-                "Release metadata is missing tag_name."
+                "Release tag '$tagName' is invalid; expected vMAJOR.MINOR.PATCH."
             )
         }
 
@@ -136,11 +136,21 @@ class GitHubReleaseApi(
             }
         }
 
-        val apkAsset = selectApkAsset(parsedAssets)
-            ?: return@withContext ReleaseFetchOutcome.Error(
+        val apkValidation = validateAndSelectCanonicalApk(parsedAssets)
+        val apkAsset = when (apkValidation) {
+            is ApkAssetValidation.Valid -> apkValidation.asset
+            is ApkAssetValidation.Invalid -> return@withContext ReleaseFetchOutcome.Error(
                 UpdateCheckStatus.INVALID_RELEASE,
-                "Published release $tagName does not contain a release APK asset."
+                "Release $tagName rejected: ${apkValidation.reason}"
             )
+        }
+
+        if (apkAsset.sizeBytes <= 0L) {
+            return@withContext ReleaseFetchOutcome.Error(
+                UpdateCheckStatus.INVALID_RELEASE,
+                "Release $tagName asset ${apkAsset.name} has invalid size (${apkAsset.sizeBytes})."
+            )
+        }
 
         if (!isOfficialDownloadUrl(apkAsset.downloadUrl)) {
             return@withContext ReleaseFetchOutcome.Error(
@@ -218,11 +228,28 @@ class GitHubReleaseApi(
             ?: parseApplicationIdFromReleaseBody(releaseNotes)
             ?: BuildConfig.APPLICATION_ID
 
+        val tagVersionName = tagName.removePrefix("v")
+        val bodyGitTag = parseGitTagFromReleaseBody(releaseNotes)
+        if (bodyGitTag != null && bodyGitTag != tagName) {
+            return@withContext ReleaseFetchOutcome.Error(
+                UpdateCheckStatus.INVALID_RELEASE,
+                "Release metadata Git Tag '$bodyGitTag' does not match tag_name '$tagName'."
+            )
+        }
+
         val versionName = sidecarMetadataJson
             ?.optString("versionName", "")
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
-            ?: tagName.removePrefix("v").removePrefix("V")
+            ?: parseVersionNameFromReleaseBody(releaseNotes)
+            ?: tagVersionName
+
+        if (versionName != tagVersionName) {
+            return@withContext ReleaseFetchOutcome.Error(
+                UpdateCheckStatus.INVALID_RELEASE,
+                "Release metadata versionName '$versionName' does not match tag '$tagName'."
+            )
+        }
 
         ReleaseFetchOutcome.Success(
             ReleaseMetadata(
@@ -255,17 +282,53 @@ class GitHubReleaseApi(
     }
 
     companion object {
-        internal fun selectApkAsset(assets: List<ReleaseAssetInfo>): ReleaseAssetInfo? {
-            val apks = assets.filter {
-                it.name.endsWith(".apk", ignoreCase = true) &&
-                    !it.name.contains("unsigned", ignoreCase = true) &&
-                    !it.name.contains("debug", ignoreCase = true)
-            }
-            return apks.firstOrNull { it.name.equals(UpdateConfig.PREFERRED_APK_ASSET, ignoreCase = true) }
-                ?: apks.firstOrNull { it.name.equals(UpdateConfig.FALLBACK_APK_ASSET, ignoreCase = true) }
-                ?: apks.firstOrNull { it.name.equals(UpdateConfig.LEGACY_APK_ASSET, ignoreCase = true) }
-                ?: apks.firstOrNull()
+        private val STRICT_SEMVER_TAG_REGEX = Regex("^v\\d+\\.\\d+\\.\\d+$")
+        private val FORBIDDEN_ASSET_EXTENSIONS = listOf(
+            ".zip", ".tar", ".gz", ".bz2", ".xz", ".aab", ".map", ".jks", ".keystore", ".p12"
+        )
+
+        internal sealed class ApkAssetValidation {
+            data class Valid(val asset: ReleaseAssetInfo) : ApkAssetValidation()
+            data class Invalid(val reason: String) : ApkAssetValidation()
         }
+
+        internal fun validateAndSelectCanonicalApk(assets: List<ReleaseAssetInfo>): ApkAssetValidation {
+            val forbidden = assets.filter { asset ->
+                val lower = asset.name.lowercase()
+                FORBIDDEN_ASSET_EXTENSIONS.any { lower.endsWith(it) }
+            }
+            if (forbidden.isNotEmpty()) {
+                return ApkAssetValidation.Invalid(
+                    "unexpected non-APK distribution asset(s): ${forbidden.joinToString { it.name }}"
+                )
+            }
+
+            val allApks = assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
+            if (allApks.isEmpty()) {
+                return ApkAssetValidation.Invalid("missing required ${UpdateConfig.PREFERRED_APK_ASSET} asset.")
+            }
+            if (allApks.size > 1) {
+                return ApkAssetValidation.Invalid(
+                    "multiple or duplicated APK assets found: ${allApks.joinToString { it.name }}."
+                )
+            }
+
+            val candidate = allApks.single()
+            if (candidate.name.contains("unsigned", ignoreCase = true) ||
+                candidate.name.contains("debug", ignoreCase = true)
+            ) {
+                return ApkAssetValidation.Invalid("debug or unsigned APK asset '${candidate.name}' is forbidden.")
+            }
+            if (candidate.name != UpdateConfig.PREFERRED_APK_ASSET) {
+                return ApkAssetValidation.Invalid(
+                    "unexpected APK asset name '${candidate.name}'; expected exact '${UpdateConfig.PREFERRED_APK_ASSET}'."
+                )
+            }
+            return ApkAssetValidation.Valid(candidate)
+        }
+
+        internal fun selectApkAsset(assets: List<ReleaseAssetInfo>): ReleaseAssetInfo? =
+            (validateAndSelectCanonicalApk(assets) as? ApkAssetValidation.Valid)?.asset
 
         internal fun parseSha256ForAsset(sumsText: String, apkName: String): String {
             val lines = sumsText.lines()
@@ -309,6 +372,16 @@ class GitHubReleaseApi(
         internal fun parseApplicationIdFromReleaseBody(body: String): String? {
             val m = Regex("Application ID\\s*:?\\*{0,2}\\s*`?([a-zA-Z0-9_.]+)`?", RegexOption.IGNORE_CASE).find(body)
             return m?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.contains('.') }
+        }
+
+        internal fun parseVersionNameFromReleaseBody(body: String): String? {
+            val m = Regex("Version Name\\s*:?\\*{0,2}\\s*`?(\\d+\\.\\d+\\.\\d+)`?", RegexOption.IGNORE_CASE).find(body)
+            return m?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+        }
+
+        internal fun parseGitTagFromReleaseBody(body: String): String? {
+            val m = Regex("Git Tag\\s*:?\\*{0,2}\\s*`?(v\\d+\\.\\d+\\.\\d+)`?", RegexOption.IGNORE_CASE).find(body)
+            return m?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
         }
     }
 }

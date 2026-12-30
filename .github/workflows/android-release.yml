@@ -22,7 +22,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release-guard:
@@ -99,6 +99,8 @@ jobs:
     needs: release-guard
     if: needs.release-guard.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout Repository (Exact Verified Commit)
@@ -118,17 +120,39 @@ jobs:
           HAS_STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
           HAS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
           HAS_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
+          HAS_CERT_SECRET: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 != '' }}
+          HAS_CERT_VAR: ${{ vars.ANDROID_SIGNING_CERT_SHA256 != '' }}
           CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 || vars.ANDROID_SIGNING_CERT_SHA256 }}
         run: |
-          if [ "$HAS_KEYSTORE" != "true" ] || [ "$HAS_STORE_PASS" != "true" ] || [ "$HAS_ALIAS" != "true" ] || [ "$HAS_KEY_PASS" != "true" ]; then
-            echo "ERROR: Missing production keystore secrets. Required: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD."
+          MISSING=""
+          [ "$HAS_KEYSTORE" = "true" ] || MISSING="$MISSING ANDROID_KEYSTORE_BASE64"
+          [ "$HAS_STORE_PASS" = "true" ] || MISSING="$MISSING ANDROID_KEYSTORE_PASSWORD"
+          [ "$HAS_ALIAS" = "true" ] || MISSING="$MISSING ANDROID_KEY_ALIAS"
+          [ "$HAS_KEY_PASS" = "true" ] || MISSING="$MISSING ANDROID_KEY_PASSWORD"
+          if [ -n "$MISSING" ]; then
+            echo "ERROR: Missing required GitHub Actions secret(s):$MISSING"
+            echo "Configure these under Settings -> Secrets and variables -> Actions -> Secrets."
             exit 1
           fi
-          CLEAN_FP=$(printf '%s' "$CERT_SHA256" | tr -d ':\n\r\t ' | tr '[:upper:]' '[:lower:]')
-          if ! printf '%s' "$CLEAN_FP" | grep -Eq '^[0-9a-f]{64}$'; then
-            echo "ERROR: Missing or malformed ANDROID_SIGNING_CERT_SHA256 secret/variable. Establish the trusted 64-hex SHA-256 fingerprint from the official production certificate before releasing."
+          if [ "$HAS_CERT_SECRET" = "true" ]; then
+            CERT_SOURCE="Actions secret"
+          elif [ "$HAS_CERT_VAR" = "true" ]; then
+            CERT_SOURCE="Actions variable"
+          else
+            echo "ERROR: Missing ANDROID_SIGNING_CERT_SHA256 (checked both Actions secrets and repository variables)."
+            echo "Configure the trusted 64-hex SHA-256 fingerprint from the official production signing certificate."
             exit 1
           fi
+          CERT_SOURCE="$CERT_SOURCE" python3 - << 'PY'
+          import os, sys
+          from scripts.release.release_manager import ReleaseGateError, validate_trusted_fingerprint
+          source = os.environ.get("CERT_SOURCE", "unknown")
+          try:
+              validate_trusted_fingerprint(os.environ.get("CERT_SHA256", ""))
+          except ReleaseGateError as exc:
+              sys.exit(f"ERROR ({source}): {exc}")
+          PY
+          echo "All required production signing secrets are present (values masked). Trusted fingerprint source: $CERT_SOURCE."
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -172,11 +196,13 @@ jobs:
       - name: Set up Gradle Cache
         uses: gradle/actions/setup-gradle@v3
 
-      - name: Reconcile Ledger & Allocate Next Version
+      - name: Validate Ledger & Allocate Next Version
         id: allocate
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          python3 scripts/release/release_manager.py validate-ledger \
+            --ledger release/version-ledger.json
           python3 scripts/release/release_manager.py allocate \
             --ledger release/version-ledger.json \
             --release-type "${{ needs.release-guard.outputs.release_type }}" \
@@ -197,6 +223,7 @@ jobs:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 || vars.ANDROID_SIGNING_CERT_SHA256 }}
         run: |
           KEYSTORE_PATH="/tmp/release.keystore"
           umask 077
@@ -205,10 +232,10 @@ jobs:
             echo "ERROR: Decoded keystore is empty."
             exit 1
           fi
-          if ! keytool -list -keystore "$KEYSTORE_PATH" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null 2>&1; then
-            echo "ERROR: Production keystore cannot be opened or alias is invalid."
-            exit 1
-          fi
+          python3 scripts/release/release_manager.py verify-keystore \
+            --keystore "$KEYSTORE_PATH" \
+            --alias "$ANDROID_KEY_ALIAS" \
+            --password-env ANDROID_KEYSTORE_PASSWORD
           echo "keystore_path=$KEYSTORE_PATH" >> "$GITHUB_OUTPUT"
 
       - name: Build Production-Signed Release APK
@@ -246,18 +273,16 @@ jobs:
           repo = os.environ["GITHUB_REPOSITORY"]
           token = os.environ["GITHUB_TOKEN"]
           req = urllib.request.Request(
-              f"https://api.github.com/repos/{repo}/releases?per_page=20",
+              f"https://api.github.com/repos/{repo}/releases?per_page=100",
               headers={"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}", "User-Agent": "DOOM-Release"}
           )
           with urllib.request.urlopen(req, timeout=20) as resp:
               releases = [r for r in json.loads(resp.read().decode()) if not r.get("draft", False) and not r.get("prerelease", False)]
           url = ""
           for rel in releases:
-              assets = [a for a in rel.get("assets", []) if a.get("name", "").endswith(".apk")]
-              preferred = [a for a in assets if a.get("name") == "DOOM-Android.apk"]
-              chosen = preferred[0] if preferred else (assets[0] if assets else None)
-              if chosen and chosen.get("browser_download_url"):
-                  url = chosen["browser_download_url"]
+              preferred = [a for a in rel.get("assets", []) if a.get("name") == "DOOM-Android.apk"]
+              if len(preferred) == 1 and preferred[0].get("browser_download_url"):
+                  url = preferred[0]["browser_download_url"]
                   break
           out = os.environ["GITHUB_OUTPUT"]
           if url:
@@ -322,6 +347,11 @@ jobs:
             exit 1
           fi
 
+          # Ensure ledger commit lands cleanly on tip of target branch without overwriting concurrent commits.
+          git fetch origin "${TARGET_BRANCH}"
+          git checkout -B "release-record" "origin/${TARGET_BRANCH}"
+          python3 scripts/release/release_manager.py validate-ledger --ledger release/version-ledger.json
+
           # Tag the exact commit used to build & verify the APK.
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -363,6 +393,7 @@ jobs:
 
             ### Release Verification & Metadata
             - **Application ID:** `com.aistudio.doctordoom.xvrktm`
+            - **Git Tag:** `${{ steps.allocate.outputs.next_tag }}`
             - **Version Name:** `${{ steps.allocate.outputs.next_version_name }}`
             - **Version Code:** `${{ steps.allocate.outputs.next_version_code }}` (previous max: `${{ steps.allocate.outputs.previous_max_version_code }}`)
             - **Release Date (UTC):** `${{ steps.verify_apk.outputs.release_date_utc }}`

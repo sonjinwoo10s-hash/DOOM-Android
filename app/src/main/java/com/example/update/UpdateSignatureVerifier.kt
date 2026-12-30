@@ -229,9 +229,13 @@ class UpdateSignatureVerifier(
     }
 
     private fun resolveTrustedProductionCertSha256(): String {
-        val configured = UpdateConfig.normalizeSha256(configuredTrustedCertSha256)
-        if (configured.isNotEmpty() && configured != UpdateConfig.KNOWN_DEBUG_CERT_SHA256) {
-            return configured
+        if (configuredTrustedCertSha256.isNotBlank()) {
+            val configured = UpdateConfig.normalizeSha256(configuredTrustedCertSha256)
+            return if (configured.isNotEmpty() && configured != UpdateConfig.KNOWN_DEBUG_CERT_SHA256) {
+                configured
+            } else {
+                ""
+            }
         }
         val installed = UpdateConfig.normalizeSha256(
             archiveInspector.getInstalledSigningCertSha256(expectedPackageName)

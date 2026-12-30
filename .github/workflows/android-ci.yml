@@ -69,6 +69,8 @@ jobs:
       - name: Validate Permanent Version Ledger & Allocation Logic
         run: |
           python3 -m unittest discover -s scripts/release -p "test_*.py" -v
+          python3 scripts/release/release_manager.py validate-ledger \
+            --ledger release/version-ledger.json
           python3 scripts/release/release_manager.py allocate \
             --ledger release/version-ledger.json \
             --release-type patch \
@@ -81,19 +83,43 @@ jobs:
           HAS_STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
           HAS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
           HAS_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
+          HAS_CERT_SECRET: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 != '' }}
+          HAS_CERT_VAR: ${{ vars.ANDROID_SIGNING_CERT_SHA256 != '' }}
           CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 || vars.ANDROID_SIGNING_CERT_SHA256 }}
         run: |
+          MISSING=""
+          [ "$HAS_KEYSTORE" = "true" ] || MISSING="$MISSING ANDROID_KEYSTORE_BASE64"
+          [ "$HAS_STORE_PASS" = "true" ] || MISSING="$MISSING ANDROID_KEYSTORE_PASSWORD"
+          [ "$HAS_ALIAS" = "true" ] || MISSING="$MISSING ANDROID_KEY_ALIAS"
+          [ "$HAS_KEY_PASS" = "true" ] || MISSING="$MISSING ANDROID_KEY_PASSWORD"
           if [ "$HAS_KEYSTORE" = "true" ] && [ "$HAS_STORE_PASS" = "true" ] && [ "$HAS_ALIAS" = "true" ] && [ "$HAS_KEY_PASS" = "true" ]; then
+            if [ "$HAS_CERT_SECRET" = "true" ]; then
+              CERT_SOURCE="Actions secret"
+            elif [ "$HAS_CERT_VAR" = "true" ]; then
+              CERT_SOURCE="Actions variable"
+            else
+              CERT_SOURCE="unset"
+            fi
             if [ -n "$CERT_SHA256" ]; then
-              python3 -c "import os, sys; from scripts.release.release_manager import KNOWN_DEBUG_CERT_SHA256, normalize_sha256; fp = normalize_sha256(os.environ.get('CERT_SHA256', '')); sys.exit('ERROR: ANDROID_SIGNING_CERT_SHA256 is malformed (expected 64 hex chars).') if not fp else None; sys.exit('ERROR: ANDROID_SIGNING_CERT_SHA256 matches the debug.keystore certificate and is forbidden.') if fp == KNOWN_DEBUG_CERT_SHA256 else None"
+              CERT_SOURCE="$CERT_SOURCE" python3 - << 'PY'
+              import os, sys
+              from scripts.release.release_manager import ReleaseGateError, validate_trusted_fingerprint
+              source = os.environ.get("CERT_SOURCE", "unknown")
+              try:
+                  validate_trusted_fingerprint(os.environ.get("CERT_SHA256", ""))
+              except ReleaseGateError as exc:
+                  sys.exit(f"ERROR ({source}): {exc}")
+              PY
             fi
             echo "has_production_signing=true" >> "$GITHUB_OUTPUT"
-            echo "Production signing credentials detected (values masked)."
+            echo "has_trusted_fingerprint=$( [ -n "$CERT_SHA256" ] && echo true || echo false )" >> "$GITHUB_OUTPUT"
+            echo "Production signing credentials detected (values masked). Trusted fingerprint source: $CERT_SOURCE."
           elif [ "$HAS_KEYSTORE" = "true" ] || [ "$HAS_STORE_PASS" = "true" ] || [ "$HAS_ALIAS" = "true" ] || [ "$HAS_KEY_PASS" = "true" ]; then
-            echo "ERROR: Incomplete production signing credentials. Configure all four: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD."
+            echo "ERROR: Incomplete production signing credentials. Missing secret(s):$MISSING"
             exit 1
           else
             echo "has_production_signing=false" >> "$GITHUB_OUTPUT"
+            echo "has_trusted_fingerprint=false" >> "$GITHUB_OUTPUT"
             echo "No production signing credentials configured; CI will build an unsigned release APK."
           fi
 
@@ -104,6 +130,8 @@ jobs:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 || vars.ANDROID_SIGNING_CERT_SHA256 }}
+          HAS_TRUSTED_FP: ${{ steps.signing_check.outputs.has_trusted_fingerprint }}
         run: |
           KEYSTORE_PATH="/tmp/release.keystore"
           umask 077
@@ -112,7 +140,12 @@ jobs:
             echo "ERROR: Decoded keystore is empty."
             exit 1
           fi
-          if ! keytool -list -keystore "$KEYSTORE_PATH" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null 2>&1; then
+          if [ "$HAS_TRUSTED_FP" = "true" ]; then
+            python3 scripts/release/release_manager.py verify-keystore \
+              --keystore "$KEYSTORE_PATH" \
+              --alias "$ANDROID_KEY_ALIAS" \
+              --password-env ANDROID_KEYSTORE_PASSWORD
+          elif ! keytool -list -keystore "$KEYSTORE_PATH" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" >/dev/null 2>&1; then
             echo "ERROR: Production keystore cannot be opened or alias is invalid."
             exit 1
           fi

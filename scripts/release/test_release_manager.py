@@ -32,7 +32,10 @@ from scripts.release.release_manager import (
     reconcile_and_allocate,
     record_ledger_entry,
     update_readme_release_metadata,
+    validate_ledger,
+    validate_trusted_fingerprint,
     verify_apk_gate,
+    verify_keystore_fingerprint,
     verify_release_assets,
 )
 
@@ -672,6 +675,183 @@ class ReleaseManagerTestSuite(unittest.TestCase):
         self.assertIn("releases/latest/download/DOOM-Android.apk", content)
         self.assertIn("Keep me.", content)
         self.assertNotIn("old placeholder", content)
+
+    # 20. validate_ledger accepts clean baseline and valid populated ledger
+    def test_20_validate_ledger_accepts_baseline_and_populated(self) -> None:
+        base = _base_ledger()
+        res = validate_ledger(base)
+        self.assertTrue(res["valid"])
+        self.assertEqual(res["entryCount"], 0)
+
+        populated = _base_ledger(
+            releases=[
+                _ledger_entry("1.0.1", 2, "v1.0.1"),
+                _ledger_entry("1.0.2", 3, "v1.0.2"),
+            ],
+            max_code=3,
+            highest_name="1.0.2",
+        )
+        res2 = validate_ledger(populated)
+        self.assertTrue(res2["valid"])
+        self.assertEqual(res2["entryCount"], 2)
+        self.assertEqual(res2["pinnedSigningCertSha256"], "1" * 64)
+
+    # 21. validate_ledger catches tag/version mismatch, decreasing versionCode, bad commitSha, debug cert, rotated cert, stale max
+    def test_21_validate_ledger_rejects_corrupt_entries(self) -> None:
+        bad_tag = _base_ledger(releases=[_ledger_entry("1.0.1", 2, "v1.0.9")], max_code=2, highest_name="1.0.1")
+        with self.assertRaises(ReleaseGateError):
+            validate_ledger(bad_tag)
+
+        decreasing = _base_ledger(
+            releases=[_ledger_entry("1.0.1", 5, "v1.0.1"), _ledger_entry("1.0.2", 4, "v1.0.2")],
+            max_code=5,
+            highest_name="1.0.2",
+        )
+        with self.assertRaises(ReleaseGateError):
+            validate_ledger(decreasing)
+
+        bad_commit = _ledger_entry("1.0.1", 2, "v1.0.1")
+        bad_commit["commitSha"] = "not-a-sha"
+        with self.assertRaises(ReleaseGateError):
+            validate_ledger(_base_ledger(releases=[bad_commit], max_code=2, highest_name="1.0.1"))
+
+        debug_cert = _ledger_entry("1.0.1", 2, "v1.0.1")
+        debug_cert["signingCertSha256"] = KNOWN_DEBUG_CERT_SHA256
+        with self.assertRaises(ReleaseGateError):
+            validate_ledger(_base_ledger(releases=[debug_cert], max_code=2, highest_name="1.0.1"))
+
+        rotated = _ledger_entry("1.0.2", 3, "v1.0.2")
+        rotated["signingCertSha256"] = "9" * 64
+        with self.assertRaises(ReleaseGateError):
+            validate_ledger(
+                _base_ledger(
+                    releases=[_ledger_entry("1.0.1", 2, "v1.0.1"), rotated],
+                    max_code=3,
+                    highest_name="1.0.2",
+                )
+            )
+
+        stale_max = _base_ledger(releases=[_ledger_entry("1.0.1", 5, "v1.0.1")], max_code=2, highest_name="1.0.1")
+        with self.assertRaises(ReleaseGateError):
+            validate_ledger(stale_max)
+
+        bad_date = _ledger_entry("1.0.1", 2, "v1.0.1")
+        bad_date["publishedAtUtc"] = "2026-99-99"
+        with self.assertRaises(ReleaseGateError):
+            validate_ledger(_base_ledger(releases=[bad_date], max_code=2, highest_name="1.0.1"))
+
+    # 22. validate_trusted_fingerprint rejects empty, malformed, and debug cert
+    def test_22_validate_trusted_fingerprint_enforces_production_format(self) -> None:
+        with self.assertRaises(ReleaseGateError):
+            validate_trusted_fingerprint("")
+        with self.assertRaises(ReleaseGateError):
+            validate_trusted_fingerprint("abcd1234")
+        with self.assertRaises(ReleaseGateError):
+            validate_trusted_fingerprint(KNOWN_DEBUG_CERT_SHA256)
+        self.assertEqual(
+            validate_trusted_fingerprint("AA:" * 31 + "AA"),
+            "aa" * 32,
+        )
+
+    # 23. verify_keystore_fingerprint validates real temp keystore & rejects mismatch/debug without exposing password
+    def test_23_verify_keystore_fingerprint_real_and_mismatch(self) -> None:
+        ks = self.tmp_dir / "ks.jks"
+        keytool_bin = shutil.which("keytool")
+        pw_env = "DOOM_TEST_KS_PASS"
+        os.environ[pw_env] = "unit-test-secret-pw"
+        try:
+            if keytool_bin:
+                subprocess.run(
+                    [
+                        keytool_bin,
+                        "-genkeypair",
+                        "-keystore",
+                        str(ks),
+                        "-storepass:env",
+                        pw_env,
+                        "-alias",
+                        "doom_prod",
+                        "-keypass:env",
+                        pw_env,
+                        "-keyalg",
+                        "RSA",
+                        "-keysize",
+                        "2048",
+                        "-validity",
+                        "10",
+                        "-dname",
+                        "CN=DOOM Test Key, O=DOOM, C=US",
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                listed = subprocess.check_output(
+                    [keytool_bin, "-list", "-v", "-keystore", str(ks), "-storepass:env", pw_env, "-alias", "doom_prod"],
+                    text=True,
+                )
+                import re
+                fp = normalize_sha256(re.search(r"SHA256:\s*([0-9a-fA-F:]+)", listed).group(1))
+                self.assertEqual(verify_keystore_fingerprint(ks, pw_env, "doom_prod", fp), fp)
+                with self.assertRaises(ReleaseGateError) as ctx:
+                    verify_keystore_fingerprint(ks, pw_env, "doom_prod", "0" * 64)
+                self.assertIn("KEYSTORE CERTIFICATE MISMATCH", str(ctx.exception))
+                self.assertNotIn("unit-test-secret-pw", str(ctx.exception))
+            else:
+                ks.write_bytes(b"placeholder")
+                expected = "1" * 64
+
+                def fake_keytool(cmd, **_kwargs):
+                    self.assertIn("-storepass:env", cmd)
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout=f"Owner: CN=DOOM Prod\nSHA256: {expected}\n",
+                        stderr="",
+                    )
+
+                self.assertEqual(
+                    verify_keystore_fingerprint(ks, pw_env, "doom_prod", expected, keytool_cmd="/usr/bin/keytool", runner=fake_keytool),
+                    expected,
+                )
+        finally:
+            os.environ.pop(pw_env, None)
+
+    # 24. record_ledger_entry rejects mismatched tag, bad commitSha, or rotated cert
+    def test_24_record_ledger_entry_enforces_tag_commit_and_cert_continuity(self) -> None:
+        ledger_file = self.tmp_dir / "version-ledger.json"
+        ledger_file.write_text(json.dumps(_base_ledger(releases=[_ledger_entry("1.0.1", 2, "v1.0.1")], max_code=2, highest_name="1.0.1")), encoding="utf-8")
+        ver = ApkVerificationResult(
+            apkPath="fake.apk",
+            applicationId="com.aistudio.doctordoom.xvrktm",
+            versionCode=3,
+            versionName="1.0.2",
+            minSdk=24,
+            targetSdk=36,
+            signingCertSha256="1" * 64,
+            signingCertDn="CN=DOOM",
+            apkSha256="2" * 64,
+            apkSizeBytes=100,
+            packagedAbis=["arm64-v8a", "x86_64"],
+        )
+        with self.assertRaises(ReleaseGateError):
+            record_ledger_entry(ledger_file, ver, "a" * 40, "v1.0.9", "patch")
+        with self.assertRaises(ReleaseGateError):
+            record_ledger_entry(ledger_file, ver, "short", "v1.0.2", "patch")
+        rotated = ApkVerificationResult(**{**ver.__dict__, "signingCertSha256": "8" * 64})
+        with self.assertRaises(ReleaseGateError):
+            record_ledger_entry(ledger_file, rotated, "a" * 40, "v1.0.2", "patch")
+
+    # 25. reconcile_and_allocate rejects non-semver GitHub release tag
+    def test_25_reconcile_rejects_non_semver_release_tag(self) -> None:
+        ledger = _base_ledger()
+        with self.assertRaises(ReleaseGateError):
+            reconcile_and_allocate(
+                ledger=ledger,
+                release_type="patch",
+                github_releases=[{"tag_name": "latest-beta", "body": "Version Code: 2"}],
+                git_tags=set(),
+            )
 
 
 if __name__ == "__main__":

@@ -231,6 +231,10 @@ class UpdateDownloadManager(
 
     private fun isAllowedInitialUrl(url: String): Boolean {
         if (url.contains("/actions/artifacts", ignoreCase = true)) return false
+        val uri = runCatching { URI(url) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase().orEmpty()
+        val isAllowedLoopback = allowLoopbackForTest && (host == "127.0.0.1" || host == "localhost")
+        if (!uri.scheme.equals("https", ignoreCase = true) && !isAllowedLoopback) return false
         return url.startsWith(allowedDownloadPrefix)
     }
 

@@ -26,7 +26,11 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 SEMVER_TAG_RE = re.compile(r"^v?(\d+)\.(\d+)(?:\.(\d+))?$")
+STRICT_SEMVER_TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+STRICT_SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
+ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 # Verified SHA-256 certificate digest of the repository's debug.keystore (`CN=Android Debug, O=Android, C=US`).
 KNOWN_DEBUG_CERT_SHA256 = "4b4ce20ab20cd1f954073fa4700c4ea1bc7989f5c7c2cd6ffdfb01dc1489e592"
@@ -48,6 +52,83 @@ def normalize_sha256(raw: str | None) -> str:
     if not HEX64_RE.match(cleaned):
         return ""
     return cleaned
+
+
+def validate_trusted_fingerprint(raw: str | None) -> str:
+    """Validate an independently configured production cert SHA-256 fingerprint."""
+    norm = normalize_sha256(raw)
+    if not norm:
+        raise ReleaseGateError(
+            "Trusted production certificate fingerprint ANDROID_SIGNING_CERT_SHA256 is missing or invalid (expected 64 hex chars). Rejecting release."
+        )
+    if norm == KNOWN_DEBUG_CERT_SHA256:
+        raise ReleaseGateError(
+            "ANDROID_SIGNING_CERT_SHA256 matches the development debug.keystore fingerprint. Debug certificates are forbidden for production releases."
+        )
+    return norm
+
+
+def verify_keystore_fingerprint(
+    keystore_path: Path,
+    keystore_password_env: str,
+    key_alias: str,
+    trusted_cert_sha256: str,
+    keytool_cmd: str | None = None,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> str:
+    """
+    Independently verify a production keystore's certificate SHA-256 fingerprint
+    against ANDROID_SIGNING_CERT_SHA256 without printing secrets or passing passwords via CLI args.
+    """
+    trusted_norm = validate_trusted_fingerprint(trusted_cert_sha256)
+    if not keystore_path.is_file() or keystore_path.stat().st_size == 0:
+        raise ReleaseGateError(f"Production keystore not found or empty at '{keystore_path}'.")
+    if not key_alias.strip():
+        raise ReleaseGateError("Production key alias ANDROID_KEY_ALIAS is empty.")
+    if not os.environ.get(keystore_password_env):
+        raise ReleaseGateError(f"Keystore password environment variable '{keystore_password_env}' is empty.")
+
+    keytool_bin = keytool_cmd or shutil.which("keytool")
+    if not keytool_bin:
+        raise ReleaseGateError("Required JDK tool 'keytool' not found on PATH.")
+
+    proc = runner(
+        [
+            keytool_bin,
+            "-list",
+            "-v",
+            "-keystore",
+            str(keystore_path),
+            "-storepass:env",
+            keystore_password_env,
+            "-alias",
+            key_alias,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise ReleaseGateError(
+            "Production keystore cannot be opened with provided credentials or alias is invalid."
+        )
+
+    out = f"{proc.stdout}\n{proc.stderr}"
+    m_sha = re.search(r"SHA256:\s*([0-9a-fA-F:]+)", out)
+    if not m_sha:
+        raise ReleaseGateError("keytool did not output a SHA256 certificate fingerprint for the production alias.")
+    actual = normalize_sha256(m_sha.group(1))
+    if not actual:
+        raise ReleaseGateError("Extracted invalid SHA-256 certificate fingerprint from keystore.")
+    if actual == KNOWN_DEBUG_CERT_SHA256 or ("CN=Android Debug" in out and "O=Android" in out):
+        raise ReleaseGateError(
+            "DEBUG KEYSTORE REJECTED: Keystore alias matches the development debug certificate and cannot be used for production releases."
+        )
+    if actual != trusted_norm:
+        raise ReleaseGateError(
+            f"KEYSTORE CERTIFICATE MISMATCH: Keystore SHA-256 '{actual}' does not match trusted ANDROID_SIGNING_CERT_SHA256 '{trusted_norm}'."
+        )
+    return actual
 
 
 def parse_semver(version: str) -> tuple[int, int, int]:
@@ -192,6 +273,136 @@ def load_ledger(ledger_path: Path) -> dict[str, Any]:
     return data
 
 
+def validate_ledger(ledger: dict[str, Any]) -> dict[str, Any]:
+    """Validate structural, monotonic, tag, commit, and signing continuity invariants of version-ledger.json."""
+    if ledger.get("schemaVersion") != 1:
+        raise ReleaseGateError(f"Unsupported ledger schemaVersion '{ledger.get('schemaVersion')}'. Expected 1.")
+    app_id = str(ledger.get("applicationId", "")).strip()
+    if not app_id or "." not in app_id:
+        raise ReleaseGateError(f"Invalid ledger applicationId '{app_id}'.")
+    min_sdk = int(ledger.get("minSdk", 0))
+    target_sdk = int(ledger.get("targetSdk", 0))
+    if min_sdk <= 0 or target_sdk < min_sdk:
+        raise ReleaseGateError(f"Invalid ledger SDK range minSdk={min_sdk}, targetSdk={target_sdk}.")
+
+    base_name = str(ledger.get("baseVersionName", "")).strip()
+    if not STRICT_SEMVER_RE.match(base_name):
+        raise ReleaseGateError(f"Invalid ledger baseVersionName '{base_name}'. Expected MAJOR.MINOR.PATCH.")
+    highest_name = str(ledger.get("highestVersionName", base_name)).strip()
+    if not STRICT_SEMVER_RE.match(highest_name):
+        raise ReleaseGateError(f"Invalid ledger highestVersionName '{highest_name}'. Expected MAJOR.MINOR.PATCH.")
+    highest_declared_sv = parse_semver(highest_name)
+
+    base_code = int(ledger.get("baseVersionCode", 0))
+    max_hist_code = int(ledger.get("maxHistoricalVersionCode", 0))
+    if base_code < 1 or max_hist_code < base_code:
+        raise ReleaseGateError(
+            f"Invalid ledger versionCode bounds: baseVersionCode={base_code}, maxHistoricalVersionCode={max_hist_code}."
+        )
+
+    entries = ledger.get("releases")
+    if not isinstance(entries, list):
+        raise ReleaseGateError("Version ledger 'releases' must be a JSON array.")
+
+    seen_codes: set[int] = set()
+    seen_tags: set[str] = set()
+    seen_names: set[str] = set()
+    prev_code = 0
+    max_entry_code = base_code
+    max_entry_sv = parse_semver(base_name)
+    pinned_cert = ""
+
+    for idx, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            raise ReleaseGateError(f"Ledger entry #{idx} is not a JSON object.")
+        vname = str(entry.get("versionName", "")).strip()
+        if not STRICT_SEMVER_RE.match(vname):
+            raise ReleaseGateError(f"Ledger entry #{idx} has invalid versionName '{vname}'. Expected MAJOR.MINOR.PATCH.")
+        tag = str(entry.get("gitTag", "")).strip()
+        expected_tag = f"v{vname}"
+        if tag != expected_tag:
+            raise ReleaseGateError(f"Ledger entry #{idx} tag mismatch: gitTag='{tag}', expected '{expected_tag}'.")
+        try:
+            vcode = int(entry.get("versionCode", 0))
+        except (TypeError, ValueError) as exc:
+            raise ReleaseGateError(f"Ledger entry #{idx} has non-integer versionCode.") from exc
+        if vcode <= 0:
+            raise ReleaseGateError(f"Ledger entry #{idx} has invalid versionCode {vcode}.")
+        if vcode in seen_codes:
+            raise ReleaseGateError(f"Ledger contains duplicate historical versionCode {vcode}.")
+        if vcode <= prev_code:
+            raise ReleaseGateError(
+                f"Ledger versionCode monotonicity violation at '{tag}': {vcode} <= previous entry {prev_code}."
+            )
+        if tag in seen_tags or vname in seen_names:
+            raise ReleaseGateError(f"Ledger contains duplicate tag or versionName '{tag}'.")
+
+        commit_sha = str(entry.get("commitSha", "")).strip().lower()
+        if not HEX40_RE.match(commit_sha):
+            raise ReleaseGateError(f"Ledger entry '{tag}' has invalid 40-hex commitSha '{commit_sha}'.")
+
+        published_at = str(entry.get("publishedAtUtc", "")).strip()
+        if not ISO_UTC_RE.match(published_at):
+            raise ReleaseGateError(
+                f"Ledger entry '{tag}' has invalid publishedAtUtc '{published_at}'. Expected YYYY-MM-DDTHH:MM:SSZ."
+            )
+        try:
+            datetime.strptime(published_at, "%Y-%m-%dT%H:%M:%SZ")
+        except ValueError as exc:
+            raise ReleaseGateError(f"Ledger entry '{tag}' has invalid UTC timestamp '{published_at}'.") from exc
+
+        cert = normalize_sha256(str(entry.get("signingCertSha256", "")))
+        if not cert:
+            raise ReleaseGateError(f"Ledger entry '{tag}' has missing or invalid signingCertSha256.")
+        if cert == KNOWN_DEBUG_CERT_SHA256:
+            raise ReleaseGateError(f"Ledger entry '{tag}' references forbidden debug signing certificate.")
+        if pinned_cert and cert != pinned_cert:
+            raise ReleaseGateError(
+                f"Ledger signing continuity violation at '{tag}': cert '{cert}' != previous cert '{pinned_cert}'."
+            )
+        pinned_cert = cert
+
+        apk_sha = normalize_sha256(str(entry.get("apkSha256", "")))
+        if not apk_sha:
+            raise ReleaseGateError(f"Ledger entry '{tag}' has missing or invalid apkSha256.")
+
+        apk_size = int(entry.get("apkSizeBytes", 0) or 0)
+        if apk_size <= 0:
+            raise ReleaseGateError(f"Ledger entry '{tag}' has invalid apkSizeBytes {apk_size}.")
+
+        entry_app_id = str(entry.get("applicationId", "")).strip()
+        if entry_app_id != app_id:
+            raise ReleaseGateError(
+                f"Ledger entry '{tag}' applicationId '{entry_app_id}' != ledger applicationId '{app_id}'."
+            )
+
+        seen_codes.add(vcode)
+        seen_tags.add(tag)
+        seen_names.add(vname)
+        prev_code = vcode
+        max_entry_code = max(max_entry_code, vcode)
+        sv = parse_semver(vname)
+        if sv > max_entry_sv:
+            max_entry_sv = sv
+
+    if max_hist_code < max_entry_code:
+        raise ReleaseGateError(
+            f"Ledger maxHistoricalVersionCode ({max_hist_code}) < highest entry versionCode ({max_entry_code})."
+        )
+    if highest_declared_sv < max_entry_sv:
+        raise ReleaseGateError(
+            f"Ledger highestVersionName ('{highest_name}') < highest entry versionName ('{format_semver(max_entry_sv)}')."
+        )
+
+    return {
+        "valid": True,
+        "entryCount": len(entries),
+        "maxHistoricalVersionCode": max_hist_code,
+        "highestVersionName": format_semver(highest_declared_sv),
+        "pinnedSigningCertSha256": pinned_cert or None,
+    }
+
+
 def reconcile_and_allocate(
     ledger: dict[str, Any],
     release_type: str,
@@ -202,6 +413,8 @@ def reconcile_and_allocate(
     rt = release_type.strip().lower()
     if rt not in {"patch", "minor", "major"}:
         raise ReleaseGateError(f"Invalid release_type '{release_type}'. Must be patch, minor, or major.")
+
+    validate_ledger(ledger)
 
     ledger_releases: list[dict[str, Any]] = ledger["releases"]
     ledger_by_tag: dict[str, dict[str, Any]] = {}
@@ -231,6 +444,10 @@ def reconcile_and_allocate(
         tag = str(rel.get("tag_name", "")).strip()
         if not tag:
             continue
+        if not STRICT_SEMVER_TAG_RE.match(tag):
+            raise ReleaseGateError(
+                f"Published GitHub Release tag '{tag}' does not match required format vMAJOR.MINOR.PATCH."
+            )
         gh_tags.add(tag)
         if tag not in ledger_by_tag:
             raise ReleaseGateError(
@@ -315,15 +532,7 @@ def verify_apk_gate(
     if not apk_path.is_file() or apk_path.stat().st_size == 0:
         raise ReleaseGateError(f"APK file not found or empty at '{apk_path}'.")
 
-    trusted_norm = normalize_sha256(trusted_cert_sha256)
-    if not trusted_norm:
-        raise ReleaseGateError(
-            "Trusted production certificate fingerprint ANDROID_SIGNING_CERT_SHA256 is missing or invalid (expected 64 hex chars). Rejecting release."
-        )
-    if trusted_norm == KNOWN_DEBUG_CERT_SHA256:
-        raise ReleaseGateError(
-            "ANDROID_SIGNING_CERT_SHA256 matches the development debug.keystore fingerprint. Debug certificates are forbidden for production releases."
-        )
+    trusted_norm = validate_trusted_fingerprint(trusted_cert_sha256)
 
     apksigner_bin = apksigner_cmd or find_sdk_tool("apksigner")
     aapt2_bin = aapt2_cmd or find_sdk_tool("aapt2")
@@ -589,24 +798,42 @@ def record_ledger_entry(
     published_at_utc: str | None = None,
 ) -> dict[str, Any]:
     ledger = load_ledger(ledger_path)
+    validate_ledger(ledger)
     ts = published_at_utc or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    expected_tag = f"v{verification.versionName}"
+    if not STRICT_SEMVER_RE.match(verification.versionName):
+        raise ReleaseGateError(f"Cannot record ledger entry: invalid versionName '{verification.versionName}'.")
+    if git_tag != expected_tag:
+        raise ReleaseGateError(
+            f"Cannot record ledger entry: gitTag '{git_tag}' does not match expected '{expected_tag}'."
+        )
+    norm_commit = commit_sha.strip().lower()
+    if not HEX40_RE.match(norm_commit):
+        raise ReleaseGateError(f"Cannot record ledger entry: invalid 40-hex commitSha '{commit_sha}'.")
+    norm_cert = validate_trusted_fingerprint(verification.signingCertSha256)
 
     for existing in ledger["releases"]:
         if existing.get("gitTag") == git_tag:
             raise ReleaseGateError(f"Cannot record ledger entry: gitTag '{git_tag}' already exists.")
         if int(existing.get("versionCode", 0)) == verification.versionCode:
             raise ReleaseGateError(f"Cannot record ledger entry: versionCode {verification.versionCode} already exists.")
+        existing_cert = normalize_sha256(str(existing.get("signingCertSha256", "")))
+        if existing_cert and existing_cert != norm_cert:
+            raise ReleaseGateError(
+                f"Cannot record ledger entry: signing cert '{norm_cert}' != historical cert '{existing_cert}'."
+            )
 
     new_entry = {
         "versionName": verification.versionName,
         "versionCode": verification.versionCode,
         "releaseType": release_type,
-        "commitSha": commit_sha,
+        "commitSha": norm_commit,
         "gitTag": git_tag,
         "applicationId": verification.applicationId,
         "minSdk": verification.minSdk,
         "targetSdk": verification.targetSdk,
-        "signingCertSha256": verification.signingCertSha256,
+        "signingCertSha256": norm_cert,
         "apkSha256": verification.apkSha256,
         "apkSizeBytes": verification.apkSizeBytes,
         "abis": verification.packagedAbis,
@@ -619,6 +846,7 @@ def record_ledger_entry(
     if new_sv > current_hi:
         ledger["highestVersionName"] = verification.versionName
 
+    validate_ledger(ledger)
     ledger_path.write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
     return ledger
 
@@ -784,6 +1012,15 @@ def main(argv: list[str] | None = None) -> int:
     p_readme.add_argument("--published-date", default="")
     p_readme.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", DEFAULT_GITHUB_REPO))
 
+    p_vled = sub.add_parser("validate-ledger", help="Validate version-ledger.json integrity, monotonicity, and signing continuity")
+    p_vled.add_argument("--ledger", default="release/version-ledger.json")
+
+    p_vks = sub.add_parser("verify-keystore", help="Independently validate production keystore certificate against trusted SHA-256")
+    p_vks.add_argument("--keystore", required=True)
+    p_vks.add_argument("--alias", default=os.environ.get("ANDROID_KEY_ALIAS", ""))
+    p_vks.add_argument("--password-env", default="ANDROID_KEYSTORE_PASSWORD")
+    p_vks.add_argument("--expected-cert-sha256", default=os.environ.get("ANDROID_SIGNING_CERT_SHA256", ""))
+
     args = parser.parse_args(argv)
     try:
         if args.cmd == "allocate":
@@ -930,6 +1167,22 @@ def main(argv: list[str] | None = None) -> int:
                 repo=args.repo,
             )
             print(f"README metadata updated={changed} for {args.git_tag} (code {ver.versionCode}).")
+            return 0
+
+        if args.cmd == "validate-ledger":
+            ledger = load_ledger(Path(args.ledger))
+            summary = validate_ledger(ledger)
+            print(json.dumps(summary, indent=2))
+            return 0
+
+        if args.cmd == "verify-keystore":
+            actual_fp = verify_keystore_fingerprint(
+                keystore_path=Path(args.keystore),
+                keystore_password_env=args.password_env,
+                key_alias=args.alias,
+                trusted_cert_sha256=args.expected_cert_sha256,
+            )
+            print(f"Keystore certificate verified against trusted fingerprint ({actual_fp[:12]}...).")
             return 0
 
     except ReleaseGateError as err:
