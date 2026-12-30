@@ -125,7 +125,29 @@ jobs:
         run: ./gradlew :app:lintDebug --no-daemon
 
       - name: Build Debug APK (Local Dev Verification)
-        run: ./gradlew :app:assembleDebug --no-daemon
+        run: |
+          if [ -f "debug.keystore" ]; then
+            ./gradlew :app:assembleDebug --no-daemon
+          else
+            cat << 'EOF' > /tmp/ci-debug-signing.init.gradle
+          gradle.beforeProject { project ->
+              project.plugins.withId('com.android.application') {
+                  def androidComponents = project.extensions.findByName('androidComponents')
+                  if (androidComponents != null) {
+                      androidComponents.finalizeDsl { dsl ->
+                          if (!new File(project.rootDir, 'debug.keystore').isFile()) {
+                              dsl.buildTypes.getByName('debug').signingConfig = dsl.signingConfigs.getByName('debug')
+                              project.logger.lifecycle('DOOM CI: debug.keystore absent — using standard Android debug signing config: ' + dsl.signingConfigs.getByName('debug').storeFile)
+                          }
+                      }
+                  }
+              }
+          }
+          EOF
+            ./gradlew :app:assembleDebug --no-daemon --init-script /tmp/ci-debug-signing.init.gradle
+          fi
+          APKSIGNER=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name "apksigner" | sort | tail -n 1)
+          "$APKSIGNER" verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk
 
       - name: Build Release APK (Production-Signed If Secrets Present, Else Unsigned)
         env:
@@ -158,9 +180,9 @@ jobs:
           "$APKSIGNER" verify --verbose --print-certs "$APK_PATH"
           python3 -c "import os, re, subprocess, sys; from scripts.release.release_manager import KNOWN_DEBUG_CERT_SHA256, find_sdk_tool, normalize_sha256; out = subprocess.check_output([find_sdk_tool('apksigner'), 'verify', '--verbose', '--print-certs', 'app/build/outputs/apk/release/app-release.apk'], text=True); m = re.search(r'certificate SHA-256 digest:\s*([0-9a-fA-F:]+)', out); sys.exit('ERROR: No signing certificate digest found.') if not m else None; actual = normalize_sha256(m.group(1)); sys.exit('ERROR: DEBUG-SIGNED APK REJECTED in CI release build.') if actual == KNOWN_DEBUG_CERT_SHA256 or 'CN=Android Debug' in out else None; raw_exp = os.environ.get('ANDROID_SIGNING_CERT_SHA256', '').strip(); expected = normalize_sha256(raw_exp); sys.exit('ERROR: ANDROID_SIGNING_CERT_SHA256 is malformed (expected 64 hex chars).') if (raw_exp and not expected) else None; sys.exit('ERROR: APK signing certificate does not match trusted ANDROID_SIGNING_CERT_SHA256.') if (expected and actual != expected) else None; print('CI signing certificate verified against trusted fingerprint.' if expected else 'CI non-debug APK signature verified (ANDROID_SIGNING_CERT_SHA256 not configured).')"
 
-      - name: Cleanup Keystore File
+      - name: Cleanup Temporary Files
         if: always()
-        run: rm -f /tmp/release.keystore
+        run: rm -f /tmp/release.keystore /tmp/ci-debug-signing.init.gradle
 
       - name: Generate Dynamic Build Report (From Built APK)
         id: metadata
