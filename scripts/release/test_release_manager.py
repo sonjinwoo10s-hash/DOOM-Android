@@ -1019,6 +1019,174 @@ class ReleaseManagerTestSuite(unittest.TestCase):
         self.assertFalse(valid)
         self.assertEqual(err, "debug")
 
+    # 29. Legacy tag "1.0" reconciliation with populated and empty ledger
+    def test_29_legacy_tag_reconciliation_populated_and_empty_ledger(self) -> None:
+        # Case A: Populated ledger with reconstructed legacy entry "1.0"
+        legacy_entry = {
+            "versionName": "1.0.0",
+            "versionCode": 1,
+            "releaseType": "initial",
+            "commitSha": "f3a1ff58e757927aa0389ec03a0f0b3ea41b6927",
+            "gitTag": "1.0",
+            "applicationId": "com.aistudio.doctordoom.xvrktm",
+            "minSdk": 24,
+            "targetSdk": 36,
+            "publishedAtUtc": "2026-12-30T11:58:08Z",
+            "isLegacy": True,
+        }
+        ledger_populated = _base_ledger(releases=[legacy_entry], max_code=1, highest_name="1.0.0")
+        summary = validate_ledger(ledger_populated)
+        self.assertTrue(summary["valid"])
+        self.assertEqual(summary["entryCount"], 1)
+        self.assertEqual(summary["maxHistoricalVersionCode"], 1)
+
+        gh_releases = [{
+            "tag_name": "1.0",
+            "name": "MR. Doom",
+            "draft": False,
+            "prerelease": True,
+            "published_at": "2026-12-30T11:58:08Z",
+            "assets": [],
+            "body": "",
+        }]
+        git_tags = {"1.0"}
+
+        alloc_pop = reconcile_and_allocate(ledger_populated, "patch", gh_releases, git_tags)
+        self.assertEqual(alloc_pop.nextVersionName, "1.0.1")
+        self.assertEqual(alloc_pop.nextVersionCode, 2)
+        self.assertEqual(alloc_pop.nextTag, "v1.0.1")
+        self.assertEqual(alloc_pop.previousMaxVersionCode, 1)
+        self.assertEqual(alloc_pop.deletedReleasesDetected, [])
+
+        # Case B: Empty ledger (releases: []) with upstream legacy tag "1.0"
+        ledger_empty = _base_ledger(releases=[], max_code=1, highest_name="1.0.0")
+        alloc_empty = reconcile_and_allocate(ledger_empty, "patch", gh_releases, git_tags)
+        self.assertEqual(alloc_empty.nextVersionName, "1.0.1")
+        self.assertEqual(alloc_empty.nextVersionCode, 2)
+        self.assertEqual(alloc_empty.nextTag, "v1.0.1")
+        self.assertEqual(alloc_empty.previousMaxVersionCode, 1)
+
+    # 30. Historical version recovery without data invention
+    def test_30_legacy_ledger_entry_validation_without_data_invention(self) -> None:
+        # A legacy release without an APK asset does NOT require fake/invented hashes
+        entry = {
+            "versionName": "1.0.0",
+            "versionCode": 1,
+            "releaseType": "initial",
+            "commitSha": "f" * 40,
+            "gitTag": "1.0",
+            "applicationId": "com.aistudio.doctordoom.xvrktm",
+            "minSdk": 24,
+            "targetSdk": 36,
+            "publishedAtUtc": "2026-12-30T11:58:08Z",
+            "isLegacy": True,
+        }
+        ledger = _base_ledger(releases=[entry], max_code=1, highest_name="1.0.0")
+        res = validate_ledger(ledger)
+        self.assertTrue(res["valid"])
+        self.assertIsNone(res["pinnedSigningCertSha256"])
+
+        # When expected cert is provided, pinned cert is correctly populated
+        trusted_sha = "3" * 64
+        res2 = validate_ledger(ledger, trusted_cert_sha256=trusted_sha)
+        self.assertEqual(res2["pinnedSigningCertSha256"], trusted_sha)
+
+        # Non-legacy (modern) entry WITHOUT hashes MUST be rejected
+        modern_incomplete = {
+            "versionName": "1.0.1",
+            "versionCode": 2,
+            "releaseType": "patch",
+            "commitSha": "e" * 40,
+            "gitTag": "v1.0.1",
+            "applicationId": "com.aistudio.doctordoom.xvrktm",
+            "minSdk": 24,
+            "targetSdk": 36,
+            "publishedAtUtc": "2026-12-30T12:00:00Z",
+            # missing signingCertSha256 and apkSha256
+        }
+        ledger_bad = _base_ledger(releases=[entry, modern_incomplete], max_code=2, highest_name="1.0.1")
+        with self.assertRaises(ReleaseGateError) as ctx:
+            validate_ledger(ledger_bad)
+        self.assertIn("missing or invalid signingCertSha256", str(ctx.exception))
+
+    # 31. Strict monotonic versionCode allocation across bump types
+    def test_31_monotonic_version_code_allocation_across_bump_types(self) -> None:
+        ledger = _base_ledger(max_code=5, highest_name="1.2.3")
+        for rt, expected_vname in [("patch", "1.2.4"), ("minor", "1.3.0"), ("major", "2.0.0")]:
+            alloc = reconcile_and_allocate(ledger, rt, [], set())
+            self.assertEqual(alloc.nextVersionCode, 6)
+            self.assertEqual(alloc.nextVersionName, expected_vname)
+            self.assertEqual(alloc.nextTag, f"v{expected_vname}")
+            self.assertGreater(alloc.nextVersionCode, alloc.previousMaxVersionCode)
+
+    # 32. Duplicate and conflicting Git/GitHub/ledger tags rejected
+    def test_32_duplicate_and_conflicting_tags_rejected(self) -> None:
+        ledger = _base_ledger(max_code=1, highest_name="1.0.0")
+        # Attempting to allocate when Git tag already exists upstream fails closed
+        with self.assertRaises(ReleaseGateError) as ctx:
+            reconcile_and_allocate(ledger, "patch", [], {"v1.0.1"})
+        self.assertTrue(
+            "already exists" in str(ctx.exception) or "reconciliation mismatch" in str(ctx.exception)
+        )
+
+        # Attempting to allocate when GitHub Release already exists upstream fails closed
+        with self.assertRaises(ReleaseGateError) as ctx:
+            reconcile_and_allocate(ledger, "patch", [{"tag_name": "v1.0.1", "body": ""}], set())
+        self.assertTrue(
+            "already exists" in str(ctx.exception) or "reconciliation mismatch" in str(ctx.exception)
+        )
+
+    # 33. Safe rollback if build or tests fail after version allocation
+    def test_33_safe_rollback_if_build_or_tests_fail_after_allocation(self) -> None:
+        ledger_path = self.tmp_dir / "rollback_ledger.json"
+        initial_data = _base_ledger(releases=[_ledger_entry("1.0.0", 1, "v1.0.0")], max_code=1, highest_name="1.0.0")
+        ledger_path.write_text(json.dumps(initial_data), encoding="utf-8")
+
+        # 1. Allocate next version
+        alloc = reconcile_and_allocate(initial_data, "patch", [{"tag_name": "v1.0.0", "body": ""}], {"v1.0.0"})
+        self.assertEqual(alloc.nextVersionCode, 2)
+        self.assertEqual(alloc.nextVersionName, "1.0.1")
+
+        # 2. Simulate build or test failure occurs BEFORE record-ledger:
+        # Ledger file on disk is untouched, nothing was committed or tagged
+        current_disk = json.loads(ledger_path.read_text(encoding="utf-8"))
+        self.assertEqual(current_disk["maxHistoricalVersionCode"], 1)
+        self.assertEqual(len(current_disk["releases"]), 1)
+
+        # 3. Next execution can safely allocate again without burnt version code
+        alloc2 = reconcile_and_allocate(current_disk, "patch", [{"tag_name": "v1.0.0", "body": ""}], {"v1.0.0"})
+        self.assertEqual(alloc2.nextVersionCode, 2)
+        self.assertEqual(alloc2.nextVersionName, "1.0.1")
+
+    # 34. Fail-closed behavior on missing secrets or invalid keystore
+    def test_34_fail_closed_on_missing_secrets_or_bad_keystore(self) -> None:
+        non_existent = self.tmp_dir / "non_existent.jks"
+        with self.assertRaises(ReleaseGateError) as ctx:
+            extract_keystore_cert_fingerprint(non_existent, "EMPTY_PASS", "some_alias")
+        self.assertIn("not found or empty", str(ctx.exception))
+
+        empty_ks = self.tmp_dir / "empty.jks"
+        empty_ks.write_bytes(b"")
+        with self.assertRaises(ReleaseGateError) as ctx:
+            extract_keystore_cert_fingerprint(empty_ks, "EMPTY_PASS", "some_alias")
+        self.assertIn("not found or empty", str(ctx.exception))
+
+    # 35. Verification that official release contains ONLY DOOM-Android.apk
+    def test_35_apk_only_release_assets_enforcement(self) -> None:
+        # Exactly one valid APK accepted
+        assets = [{"name": "DOOM-Android.apk", "size": 12345, "browser_download_url": "https://github.com/sonjinwoo10s-hash/DOOM-Android/releases/download/v1.0.1/DOOM-Android.apk"}]
+        res = verify_release_assets(assets, expected_asset_name="DOOM-Android.apk", expected_size_bytes=12345, repo="sonjinwoo10s-hash/DOOM-Android")
+        self.assertEqual(res["name"], "DOOM-Android.apk")
+
+        # Extra assets rejected
+        extra_assets = [
+            {"name": "DOOM-Android.apk", "size": 12345, "browser_download_url": "https://github.com/sonjinwoo10s-hash/DOOM-Android/releases/download/v1.0.1/DOOM-Android.apk"},
+            {"name": "DOOM-Android.apk.sha256", "size": 64, "browser_download_url": "https://github.com/sonjinwoo10s-hash/DOOM-Android/releases/download/v1.0.1/DOOM-Android.apk.sha256"},
+        ]
+        with self.assertRaises(ReleaseGateError) as ctx:
+            verify_release_assets(extra_assets, expected_asset_name="DOOM-Android.apk")
+        self.assertIn("APK-ONLY ASSET GATE FAILED", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -44,7 +44,7 @@ android {
         ?: if (reqProdSigning) {
             throw GradleException("DOOM_VERSION_CODE must be explicitly supplied when DOOM_REQUIRE_PRODUCTION_SIGNING=true.")
         } else {
-            1
+            2
         }
 
     val resolvedVersionName = (System.getenv("DOOM_VERSION_NAME")
@@ -54,7 +54,7 @@ android {
         ?: if (reqProdSigning) {
             throw GradleException("DOOM_VERSION_NAME must be explicitly supplied when DOOM_REQUIRE_PRODUCTION_SIGNING=true.")
         } else {
-            "1.0.0"
+            "1.0.1"
         }
 
     if (!Regex("^\\d+\\.\\d+\\.\\d+$").matches(resolvedVersionName)) {

@@ -330,7 +330,29 @@ def load_ledger(ledger_path: Path) -> dict[str, Any]:
     return data
 
 
-def validate_ledger(ledger: dict[str, Any]) -> dict[str, Any]:
+def normalize_legacy_tag(tag: str) -> str:
+    """Normalize any semver-like tag (e.g. '1.0', 'v1.0', '1.0.0') to canonical strict 'vMAJOR.MINOR.PATCH'."""
+    m = SEMVER_TAG_RE.match(tag.strip())
+    if not m:
+        return tag.strip()
+    major = int(m.group(1))
+    minor = int(m.group(2))
+    patch = int(m.group(3)) if m.group(3) is not None else 0
+    return f"v{major}.{minor}.{patch}"
+
+
+def is_legacy_tag(tag: str) -> bool:
+    """Check if tag is a legacy tag (e.g. '1.0' or 'v1.0' without patch, or without leading 'v')."""
+    t = tag.strip()
+    if STRICT_SEMVER_TAG_RE.match(t):
+        return False
+    return bool(SEMVER_TAG_RE.match(t))
+
+
+def validate_ledger(
+    ledger: dict[str, Any],
+    trusted_cert_sha256: str | None = None,
+) -> dict[str, Any]:
     """Validate structural, monotonic, tag, commit, and signing continuity invariants of version-ledger.json."""
     if ledger.get("schemaVersion") != 1:
         raise ReleaseGateError(f"Unsupported ledger schemaVersion '{ledger.get('schemaVersion')}'. Expected 1.")
@@ -372,13 +394,16 @@ def validate_ledger(ledger: dict[str, Any]) -> dict[str, Any]:
     for idx, entry in enumerate(entries):
         if not isinstance(entry, dict):
             raise ReleaseGateError(f"Ledger entry #{idx} is not a JSON object.")
+        is_legacy = bool(entry.get("isLegacy", False))
         vname = str(entry.get("versionName", "")).strip()
         if not STRICT_SEMVER_RE.match(vname):
             raise ReleaseGateError(f"Ledger entry #{idx} has invalid versionName '{vname}'. Expected MAJOR.MINOR.PATCH.")
         tag = str(entry.get("gitTag", "")).strip()
         expected_tag = f"v{vname}"
-        if tag != expected_tag:
+        if not is_legacy and tag != expected_tag:
             raise ReleaseGateError(f"Ledger entry #{idx} tag mismatch: gitTag='{tag}', expected '{expected_tag}'.")
+        if is_legacy and not SEMVER_TAG_RE.match(tag):
+            raise ReleaseGateError(f"Ledger entry #{idx} has invalid legacy gitTag '{tag}'.")
         try:
             vcode = int(entry.get("versionCode", 0))
         except (TypeError, ValueError) as exc:
@@ -408,24 +433,35 @@ def validate_ledger(ledger: dict[str, Any]) -> dict[str, Any]:
         except ValueError as exc:
             raise ReleaseGateError(f"Ledger entry '{tag}' has invalid UTC timestamp '{published_at}'.") from exc
 
-        cert = normalize_sha256(str(entry.get("signingCertSha256", "")))
-        if not cert:
-            raise ReleaseGateError(f"Ledger entry '{tag}' has missing or invalid signingCertSha256.")
-        if cert == KNOWN_DEBUG_CERT_SHA256:
-            raise ReleaseGateError(f"Ledger entry '{tag}' references forbidden debug signing certificate.")
-        if pinned_cert and cert != pinned_cert:
-            raise ReleaseGateError(
-                f"Ledger signing continuity violation at '{tag}': cert '{cert}' != previous cert '{pinned_cert}'."
-            )
-        pinned_cert = cert
+        if is_legacy:
+            cert = normalize_sha256(str(entry.get("signingCertSha256", "")))
+            if cert:
+                if cert == KNOWN_DEBUG_CERT_SHA256:
+                    raise ReleaseGateError(f"Ledger entry '{tag}' references forbidden debug signing certificate.")
+                if pinned_cert and cert != pinned_cert:
+                    raise ReleaseGateError(
+                        f"Ledger signing continuity violation at '{tag}': cert '{cert}' != previous cert '{pinned_cert}'."
+                    )
+                pinned_cert = cert
+        else:
+            cert = normalize_sha256(str(entry.get("signingCertSha256", "")))
+            if not cert:
+                raise ReleaseGateError(f"Ledger entry '{tag}' has missing or invalid signingCertSha256.")
+            if cert == KNOWN_DEBUG_CERT_SHA256:
+                raise ReleaseGateError(f"Ledger entry '{tag}' references forbidden debug signing certificate.")
+            if pinned_cert and cert != pinned_cert:
+                raise ReleaseGateError(
+                    f"Ledger signing continuity violation at '{tag}': cert '{cert}' != previous cert '{pinned_cert}'."
+                )
+            pinned_cert = cert
 
-        apk_sha = normalize_sha256(str(entry.get("apkSha256", "")))
-        if not apk_sha:
-            raise ReleaseGateError(f"Ledger entry '{tag}' has missing or invalid apkSha256.")
+            apk_sha = normalize_sha256(str(entry.get("apkSha256", "")))
+            if not apk_sha:
+                raise ReleaseGateError(f"Ledger entry '{tag}' has missing or invalid apkSha256.")
 
-        apk_size = int(entry.get("apkSizeBytes", 0) or 0)
-        if apk_size <= 0:
-            raise ReleaseGateError(f"Ledger entry '{tag}' has invalid apkSizeBytes {apk_size}.")
+            apk_size = int(entry.get("apkSizeBytes", 0) or 0)
+            if apk_size <= 0:
+                raise ReleaseGateError(f"Ledger entry '{tag}' has invalid apkSizeBytes {apk_size}.")
 
         entry_app_id = str(entry.get("applicationId", "")).strip()
         if entry_app_id != app_id:
@@ -451,6 +487,20 @@ def validate_ledger(ledger: dict[str, Any]) -> dict[str, Any]:
             f"Ledger highestVersionName ('{highest_name}') < highest entry versionName ('{format_semver(max_entry_sv)}')."
         )
 
+    configured_cert = normalize_sha256(
+        trusted_cert_sha256
+        or str(ledger.get("trustedSigningCertSha256") or ledger.get("pinnedSigningCertSha256") or "")
+        or os.environ.get("ANDROID_SIGNING_CERT_SHA256", "")
+    )
+    if configured_cert:
+        if configured_cert == KNOWN_DEBUG_CERT_SHA256:
+            raise ReleaseGateError("Forbidden debug signing certificate specified as trusted certificate.")
+        if pinned_cert and pinned_cert != configured_cert:
+            raise ReleaseGateError(
+                f"Ledger signing continuity violation: pinned cert '{pinned_cert}' != trusted cert '{configured_cert}'."
+            )
+        pinned_cert = pinned_cert or configured_cert
+
     return {
         "valid": True,
         "entryCount": len(entries),
@@ -466,14 +516,15 @@ def reconcile_and_allocate(
     github_releases: list[dict[str, Any]],
     git_tags: set[str],
     skip_tag_check_for_commit_tag: bool = False,
+    trusted_cert_sha256: str | None = None,
 ) -> VersionAllocation:
     rt = release_type.strip().lower()
     if rt not in {"patch", "minor", "major"}:
         raise ReleaseGateError(f"Invalid release_type '{release_type}'. Must be patch, minor, or major.")
 
-    validate_ledger(ledger)
+    validate_ledger(ledger, trusted_cert_sha256=trusted_cert_sha256)
 
-    ledger_releases: list[dict[str, Any]] = ledger["releases"]
+    ledger_releases: list[dict[str, Any]] = ledger.get("releases", [])
     ledger_by_tag: dict[str, dict[str, Any]] = {}
     max_ledger_code = int(ledger.get("baseVersionCode", 1))
     max_ledger_code = max(max_ledger_code, int(ledger.get("maxHistoricalVersionCode", 1)))
@@ -490,30 +541,46 @@ def reconcile_and_allocate(
             raise ReleaseGateError(f"Ledger contains duplicate historical versionCode {vcode}.")
         seen_codes.add(vcode)
         ledger_by_tag[tag] = entry
+        canonical_tag = normalize_legacy_tag(tag)
+        ledger_by_tag[canonical_tag] = entry
         max_ledger_code = max(max_ledger_code, vcode)
         sv = parse_semver(vname)
         if sv > highest_semver:
             highest_semver = sv
 
-    # Reconcile GitHub Releases against ledger: every published GitHub release MUST be known in ledger.
+    # Reconcile GitHub Releases against ledger: every published GitHub release MUST be known in ledger
+    # or recognized as historical baseline.
     gh_tags: set[str] = set()
     for rel in github_releases:
         tag = str(rel.get("tag_name", "")).strip()
         if not tag:
             continue
-        if not STRICT_SEMVER_TAG_RE.match(tag):
+        if not (STRICT_SEMVER_TAG_RE.match(tag) or SEMVER_TAG_RE.match(tag)):
             raise ReleaseGateError(
-                f"Published GitHub Release tag '{tag}' does not match required format vMAJOR.MINOR.PATCH."
+                f"Published GitHub Release tag '{tag}' does not match required format vMAJOR.MINOR.PATCH or legacy SemVer."
             )
         gh_tags.add(tag)
-        if tag not in ledger_by_tag:
+        canonical_tag = normalize_legacy_tag(tag)
+        entry = ledger_by_tag.get(tag) or ledger_by_tag.get(canonical_tag)
+        if not entry:
+            # Reconcile historical baseline release (e.g. 1.0 or v1.0.0) matching ledger baseVersionName
+            sv = parse_semver(tag)
+            base_sv = parse_semver(str(ledger.get("baseVersionName", "1.0.0")))
+            if sv <= base_sv and (len(ledger_releases) == 0 or all(r.get("isLegacy") for r in ledger_releases)):
+                body_code = parse_version_code_from_release_body(rel.get("body"))
+                hist_code = body_code or int(ledger.get("baseVersionCode", 1))
+                max_ledger_code = max(max_ledger_code, hist_code)
+                if sv > highest_semver:
+                    highest_semver = sv
+                continue
             raise ReleaseGateError(
                 f"Ledger reconciliation mismatch: GitHub Release '{tag}' exists upstream but is missing from release/version-ledger.json. Manual reconciliation is required."
             )
+
         body_code = parse_version_code_from_release_body(rel.get("body"))
-        if body_code is not None and body_code != int(ledger_by_tag[tag]["versionCode"]):
+        if body_code is not None and body_code != int(entry["versionCode"]):
             raise ReleaseGateError(
-                f"Ledger reconciliation mismatch for '{tag}': GitHub Release body reports versionCode {body_code}, ledger has {ledger_by_tag[tag]['versionCode']}."
+                f"Ledger reconciliation mismatch for '{tag}': GitHub Release body reports versionCode {body_code}, ledger has {entry['versionCode']}."
             )
         sv = parse_semver(tag)
         if sv > highest_semver:
@@ -521,22 +588,34 @@ def reconcile_and_allocate(
 
     # Reconcile release-shaped Git tags against ledger.
     for tag in git_tags:
-        if SEMVER_TAG_RE.match(tag) and tag.startswith("v") and tag not in ledger_by_tag:
-            raise ReleaseGateError(
-                f"Ledger reconciliation mismatch: Git tag '{tag}' exists without a corresponding entry in release/version-ledger.json. Manual reconciliation is required."
-            )
+        if SEMVER_TAG_RE.match(tag):
+            canonical_tag = normalize_legacy_tag(tag)
+            if tag not in ledger_by_tag and canonical_tag not in ledger_by_tag:
+                sv = parse_semver(tag)
+                base_sv = parse_semver(str(ledger.get("baseVersionName", "1.0.0")))
+                if sv <= base_sv and (len(ledger_releases) == 0 or all(r.get("isLegacy") for r in ledger_releases)):
+                    continue
+                raise ReleaseGateError(
+                    f"Ledger reconciliation mismatch: Git tag '{tag}' exists without a corresponding entry in release/version-ledger.json. Manual reconciliation is required."
+                )
 
     # Detect deleted GitHub releases; retain ledger history & never decrease versionCode.
-    deleted_releases = [tag for tag in ledger_by_tag if tag not in gh_tags]
+    gh_canonical_tags = {normalize_legacy_tag(t) for t in gh_tags} | gh_tags
+    deleted_releases = [
+        str(t.get("gitTag")) for t in ledger_releases
+        if str(t.get("gitTag")) not in gh_canonical_tags
+        and normalize_legacy_tag(str(t.get("gitTag"))) not in gh_canonical_tags
+    ]
 
     next_version_name = bump_semver(format_semver(highest_semver), rt)
     next_version_code = max_ledger_code + 1
     next_tag = f"v{next_version_name}"
 
     if not skip_tag_check_for_commit_tag:
-        if next_tag in git_tags:
+        git_canonical_tags = {normalize_legacy_tag(t) for t in git_tags} | git_tags
+        if next_tag in git_canonical_tags:
             raise ReleaseGateError(f"Release tag '{next_tag}' already exists in Git tags. Refusing to overwrite.")
-        if next_tag in gh_tags:
+        if next_tag in gh_canonical_tags:
             raise ReleaseGateError(f"GitHub Release '{next_tag}' already exists. Refusing to overwrite.")
         if next_tag in ledger_by_tag:
             raise ReleaseGateError(f"Version ledger already contains '{next_tag}'. Refusing to reuse tag.")
@@ -1023,6 +1102,7 @@ def main(argv: list[str] | None = None) -> int:
     p_alloc.add_argument("--ledger", default="release/version-ledger.json")
     p_alloc.add_argument("--release-type", default="patch")
     p_alloc.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
+    p_alloc.add_argument("--expected-cert-sha256", default=os.environ.get("ANDROID_SIGNING_CERT_SHA256", ""))
     p_alloc.add_argument("--skip-github-api", action="store_true")
     p_alloc.add_argument("--github-output", default=os.environ.get("GITHUB_OUTPUT"))
 
@@ -1071,6 +1151,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_vled = sub.add_parser("validate-ledger", help="Validate version-ledger.json integrity, monotonicity, and signing continuity")
     p_vled.add_argument("--ledger", default="release/version-ledger.json")
+    p_vled.add_argument("--expected-cert-sha256", default=os.environ.get("ANDROID_SIGNING_CERT_SHA256", ""))
 
     p_vks = sub.add_parser("verify-keystore", help="Independently validate production keystore certificate against trusted SHA-256")
     p_vks.add_argument("--keystore", required=True)
@@ -1102,7 +1183,13 @@ def main(argv: list[str] | None = None) -> int:
                     os.environ.get("GITHUB_TOKEN"),
                 )
                 tags |= remote_tags
-            alloc = reconcile_and_allocate(ledger, args.release_type, gh_releases, tags)
+            alloc = reconcile_and_allocate(
+                ledger,
+                args.release_type,
+                gh_releases,
+                tags,
+                trusted_cert_sha256=args.expected_cert_sha256,
+            )
             print(json.dumps(asdict(alloc), indent=2))
             _write_github_output(
                 args.github_output,
@@ -1238,7 +1325,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.cmd == "validate-ledger":
             ledger = load_ledger(Path(args.ledger))
-            summary = validate_ledger(ledger)
+            summary = validate_ledger(ledger, trusted_cert_sha256=args.expected_cert_sha256)
             print(json.dumps(summary, indent=2))
             return 0
 

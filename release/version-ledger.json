@@ -12,5 +12,18 @@
   "baseVersionCode": 1,
   "maxHistoricalVersionCode": 1,
   "highestVersionName": "1.0.0",
-  "releases": []
+  "releases": [
+    {
+      "versionName": "1.0.0",
+      "versionCode": 1,
+      "releaseType": "initial",
+      "commitSha": "f3a1ff58e757927aa0389ec03a0f0b3ea41b6927",
+      "gitTag": "1.0",
+      "applicationId": "com.aistudio.doctordoom.xvrktm",
+      "minSdk": 24,
+      "targetSdk": 36,
+      "publishedAtUtc": "2026-12-30T11:58:08Z",
+      "isLegacy": true
+    }
+  ]
 }

@@ -233,6 +233,7 @@ jobs:
         id: allocate
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 || vars.ANDROID_SIGNING_CERT_SHA256 }}
         run: |
           python3 scripts/release/release_manager.py validate-ledger \
             --ledger release/version-ledger.json
