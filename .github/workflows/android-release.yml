@@ -124,6 +124,8 @@ jobs:
           HAS_CERT_VAR: ${{ vars.ANDROID_SIGNING_CERT_SHA256 != '' }}
           CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 || vars.ANDROID_SIGNING_CERT_SHA256 }}
         run: |
+          set -euo pipefail
+          DEBUG_CERT_SHA256="4b4ce20ab20cd1f954073fa4700c4ea1bc7989f5c7c2cd6ffdfb01dc1489e592"
           MISSING=""
           [ "$HAS_KEYSTORE" = "true" ] || MISSING="$MISSING ANDROID_KEYSTORE_BASE64"
           [ "$HAS_STORE_PASS" = "true" ] || MISSING="$MISSING ANDROID_KEYSTORE_PASSWORD"
@@ -143,15 +145,15 @@ jobs:
             echo "Configure the trusted 64-hex SHA-256 fingerprint from the official production signing certificate."
             exit 1
           fi
-          CERT_SOURCE="$CERT_SOURCE" python3 - << 'PY'
-          import os, sys
-          from scripts.release.release_manager import ReleaseGateError, validate_trusted_fingerprint
-          source = os.environ.get("CERT_SOURCE", "unknown")
-          try:
-              validate_trusted_fingerprint(os.environ.get("CERT_SHA256", ""))
-          except ReleaseGateError as exc:
-              sys.exit(f"ERROR ({source}): {exc}")
-          PY
+          CLEAN_FP="$(printf '%s' "$CERT_SHA256" | tr -d ':\n\r\t -' | tr '[:upper:]' '[:lower:]')"
+          if ! [[ "$CLEAN_FP" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "ERROR ($CERT_SOURCE): ANDROID_SIGNING_CERT_SHA256 is malformed (expected 64 hex chars; value masked)."
+            exit 1
+          fi
+          if [ "$CLEAN_FP" = "$DEBUG_CERT_SHA256" ]; then
+            echo "ERROR ($CERT_SOURCE): ANDROID_SIGNING_CERT_SHA256 matches the forbidden debug.keystore certificate."
+            exit 1
+          fi
           echo "All required production signing secrets are present (values masked). Trusted fingerprint source: $CERT_SOURCE."
 
       - name: Set up JDK 21

@@ -87,12 +87,15 @@ jobs:
           HAS_CERT_VAR: ${{ vars.ANDROID_SIGNING_CERT_SHA256 != '' }}
           CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 || vars.ANDROID_SIGNING_CERT_SHA256 }}
         run: |
+          set -euo pipefail
+          DEBUG_CERT_SHA256="4b4ce20ab20cd1f954073fa4700c4ea1bc7989f5c7c2cd6ffdfb01dc1489e592"
           MISSING=""
           [ "$HAS_KEYSTORE" = "true" ] || MISSING="$MISSING ANDROID_KEYSTORE_BASE64"
           [ "$HAS_STORE_PASS" = "true" ] || MISSING="$MISSING ANDROID_KEYSTORE_PASSWORD"
           [ "$HAS_ALIAS" = "true" ] || MISSING="$MISSING ANDROID_KEY_ALIAS"
           [ "$HAS_KEY_PASS" = "true" ] || MISSING="$MISSING ANDROID_KEY_PASSWORD"
-          if [ "$HAS_KEYSTORE" = "true" ] && [ "$HAS_STORE_PASS" = "true" ] && [ "$HAS_ALIAS" = "true" ] && [ "$HAS_KEY_PASS" = "true" ]; then
+
+          if [ -z "$MISSING" ]; then
             if [ "$HAS_CERT_SECRET" = "true" ]; then
               CERT_SOURCE="Actions secret"
             elif [ "$HAS_CERT_VAR" = "true" ]; then
@@ -100,19 +103,23 @@ jobs:
             else
               CERT_SOURCE="unset"
             fi
-            if [ -n "$CERT_SHA256" ]; then
-              CERT_SOURCE="$CERT_SOURCE" python3 - << 'PY'
-              import os, sys
-              from scripts.release.release_manager import ReleaseGateError, validate_trusted_fingerprint
-              source = os.environ.get("CERT_SOURCE", "unknown")
-              try:
-                  validate_trusted_fingerprint(os.environ.get("CERT_SHA256", ""))
-              except ReleaseGateError as exc:
-                  sys.exit(f"ERROR ({source}): {exc}")
-              PY
+
+            HAS_TRUSTED_FP="false"
+            if [ "$CERT_SOURCE" != "unset" ]; then
+              CLEAN_FP="$(printf '%s' "$CERT_SHA256" | tr -d ':\n\r\t -' | tr '[:upper:]' '[:lower:]')"
+              if ! [[ "$CLEAN_FP" =~ ^[0-9a-f]{64}$ ]]; then
+                echo "ERROR ($CERT_SOURCE): ANDROID_SIGNING_CERT_SHA256 is malformed (expected 64 hex chars; value masked)."
+                exit 1
+              fi
+              if [ "$CLEAN_FP" = "$DEBUG_CERT_SHA256" ]; then
+                echo "ERROR ($CERT_SOURCE): ANDROID_SIGNING_CERT_SHA256 matches the forbidden debug.keystore certificate."
+                exit 1
+              fi
+              HAS_TRUSTED_FP="true"
             fi
+
             echo "has_production_signing=true" >> "$GITHUB_OUTPUT"
-            echo "has_trusted_fingerprint=$( [ -n "$CERT_SHA256" ] && echo true || echo false )" >> "$GITHUB_OUTPUT"
+            echo "has_trusted_fingerprint=$HAS_TRUSTED_FP" >> "$GITHUB_OUTPUT"
             echo "Production signing credentials detected (values masked). Trusted fingerprint source: $CERT_SOURCE."
           elif [ "$HAS_KEYSTORE" = "true" ] || [ "$HAS_STORE_PASS" = "true" ] || [ "$HAS_ALIAS" = "true" ] || [ "$HAS_KEY_PASS" = "true" ]; then
             echo "ERROR: Incomplete production signing credentials. Missing secret(s):$MISSING"
@@ -120,7 +127,7 @@ jobs:
           else
             echo "has_production_signing=false" >> "$GITHUB_OUTPUT"
             echo "has_trusted_fingerprint=false" >> "$GITHUB_OUTPUT"
-            echo "No production signing credentials configured; CI will build an unsigned release APK."
+            echo "No production signing credentials configured; CI will build an unsigned release APK (not for distribution)."
           fi
 
       - name: Decode Production Keystore (Only When Configured)
