@@ -115,6 +115,7 @@ jobs:
           git fetch origin "${{ needs.release-guard.outputs.target_branch }}"
 
       - name: Validate Production Signing & Fingerprint Secrets
+        id: secret_check
         env:
           HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
           HAS_STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
@@ -141,9 +142,11 @@ jobs:
           elif [ "$HAS_CERT_VAR" = "true" ]; then
             CERT_SOURCE="Actions variable"
           else
-            echo "ERROR: Missing ANDROID_SIGNING_CERT_SHA256 (checked both Actions secrets and repository variables)."
-            echo "Configure the trusted 64-hex SHA-256 fingerprint from the official production signing certificate."
-            exit 1
+            echo "has_trusted_fingerprint=false" >> "$GITHUB_OUTPUT"
+            echo "cert_source=unset" >> "$GITHUB_OUTPUT"
+            echo "NOTICE: All four keystore secrets are present, but ANDROID_SIGNING_CERT_SHA256 is absent (checked secret and variable)."
+            echo "Running fail-closed candidate certificate fingerprint diagnostic; production release will remain BLOCKED until manually approved."
+            exit 0
           fi
           CLEAN_FP="$(printf '%s' "$CERT_SHA256" | tr -d ':\n\r\t -' | tr '[:upper:]' '[:lower:]')"
           if ! [[ "$CLEAN_FP" =~ ^[0-9a-f]{64}$ ]]; then
@@ -154,6 +157,8 @@ jobs:
             echo "ERROR ($CERT_SOURCE): ANDROID_SIGNING_CERT_SHA256 matches the forbidden debug.keystore certificate."
             exit 1
           fi
+          echo "has_trusted_fingerprint=true" >> "$GITHUB_OUTPUT"
+          echo "cert_source=$CERT_SOURCE" >> "$GITHUB_OUTPUT"
           echo "All required production signing secrets are present (values masked). Trusted fingerprint source: $CERT_SOURCE."
 
       - name: Set up JDK 21
@@ -161,6 +166,32 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
+
+      - name: Bootstrap Candidate Fingerprint Diagnostic (Fails Closed)
+        if: steps.secret_check.outputs.has_trusted_fingerprint == 'false'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          REPO_NAME: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_PATH="/tmp/release.keystore"
+          trap 'rm -f "$KEYSTORE_PATH"' EXIT
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          if [ ! -s "$KEYSTORE_PATH" ]; then
+            echo "ERROR: Decoded production keystore is empty."
+            exit 1
+          fi
+          python3 scripts/release/release_manager.py inspect-keystore-fingerprint \
+            --keystore "$KEYSTORE_PATH" \
+            --alias "$ANDROID_KEY_ALIAS" \
+            --password-env ANDROID_KEYSTORE_PASSWORD \
+            --repo "${REPO_NAME:-sonjinwoo10s-hash/DOOM-Android}"
+          echo "BLOCKED: Production release halted intentionally. No version, tag, ledger entry, or release was created."
+          echo "Review the CANDIDATE TRUSTED PRODUCTION CERTIFICATE SHA-256 in the GitHub Actions Step Summary and configure ANDROID_SIGNING_CERT_SHA256 manually."
+          exit 1
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4

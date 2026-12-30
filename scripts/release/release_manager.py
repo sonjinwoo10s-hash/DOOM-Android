@@ -68,19 +68,18 @@ def validate_trusted_fingerprint(raw: str | None) -> str:
     return norm
 
 
-def verify_keystore_fingerprint(
+def extract_keystore_cert_fingerprint(
     keystore_path: Path,
     keystore_password_env: str,
     key_alias: str,
-    trusted_cert_sha256: str,
     keytool_cmd: str | None = None,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
-) -> str:
+) -> tuple[str, str]:
     """
-    Independently verify a production keystore's certificate SHA-256 fingerprint
-    against ANDROID_SIGNING_CERT_SHA256 without printing secrets or passing passwords via CLI args.
+    Inspect the certificate associated with key_alias inside keystore_path using keytool
+    without printing passwords, keystore bytes, or passing passwords via CLI arguments.
+    Returns (normalized_64_lowercase_sha256, owner_dn). Rejects debug certificates.
     """
-    trusted_norm = validate_trusted_fingerprint(trusted_cert_sha256)
     if not keystore_path.is_file() or keystore_path.stat().st_size == 0:
         raise ReleaseGateError(f"Production keystore not found or empty at '{keystore_path}'.")
     if not key_alias.strip():
@@ -120,15 +119,73 @@ def verify_keystore_fingerprint(
     actual = normalize_sha256(m_sha.group(1))
     if not actual:
         raise ReleaseGateError("Extracted invalid SHA-256 certificate fingerprint from keystore.")
-    if actual == KNOWN_DEBUG_CERT_SHA256 or ("CN=Android Debug" in out and "O=Android" in out):
+    m_owner = re.search(r"Owner:\s*(.+)", out)
+    owner_dn = m_owner.group(1).strip() if m_owner else "Unknown"
+    if actual == KNOWN_DEBUG_CERT_SHA256 or ("CN=Android Debug" in owner_dn and "O=Android" in owner_dn):
         raise ReleaseGateError(
             "DEBUG KEYSTORE REJECTED: Keystore alias matches the development debug certificate and cannot be used for production releases."
         )
+    return actual, owner_dn
+
+
+def verify_keystore_fingerprint(
+    keystore_path: Path,
+    keystore_password_env: str,
+    key_alias: str,
+    trusted_cert_sha256: str,
+    keytool_cmd: str | None = None,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> str:
+    """
+    Independently verify a production keystore's certificate SHA-256 fingerprint
+    against ANDROID_SIGNING_CERT_SHA256 without printing secrets or passing passwords via CLI args.
+    """
+    trusted_norm = validate_trusted_fingerprint(trusted_cert_sha256)
+    actual, _owner_dn = extract_keystore_cert_fingerprint(
+        keystore_path=keystore_path,
+        keystore_password_env=keystore_password_env,
+        key_alias=key_alias,
+        keytool_cmd=keytool_cmd,
+        runner=runner,
+    )
     if actual != trusted_norm:
         raise ReleaseGateError(
             f"KEYSTORE CERTIFICATE MISMATCH: Keystore SHA-256 '{actual}' does not match trusted ANDROID_SIGNING_CERT_SHA256 '{trusted_norm}'."
         )
     return actual
+
+
+def write_candidate_fingerprint_summary(
+    summary_path: str | None,
+    candidate_sha256: str,
+    owner_dn: str,
+    repo: str = DEFAULT_GITHUB_REPO,
+) -> str:
+    """Render and optionally append the public candidate cert SHA-256 to GITHUB_STEP_SUMMARY."""
+    norm = validate_trusted_fingerprint(candidate_sha256)
+    markdown = (
+        "## CANDIDATE TRUSTED PRODUCTION CERTIFICATE SHA-256\n\n"
+        "> **Action Required — Manual Owner Approval Needed.**  \n"
+        "> This release was **intentionally blocked** because neither `secrets.ANDROID_SIGNING_CERT_SHA256` "
+        "nor `vars.ANDROID_SIGNING_CERT_SHA256` is configured. No version was allocated, no ledger entry "
+        "was recorded, no Git tag was created, and no GitHub Release was published.\n\n"
+        "- **Candidate SHA-256 (public certificate metadata):**\n"
+        f"  `{norm}`\n"
+        f"- **Certificate Owner:** `{owner_dn}`\n"
+        "- **Source:** Directly extracted from the existing configured production keystore alias via `keytool` (NOT derived from an APK).\n\n"
+        "### How to Approve & Unblock Production Releases\n"
+        "1. Confirm the candidate SHA-256 above matches your official backed-up production keystore.\n"
+        "2. Configure **`ANDROID_SIGNING_CERT_SHA256`** with that exact 64-character lowercase hex value at:\n"
+        f"   - **Secret (preferred):** `https://github.com/{repo}/settings/secrets/actions`\n"
+        f"   - **Or Variable:** `https://github.com/{repo}/settings/variables/actions`\n"
+        "3. Re-run **Android Production Release** (this does not rotate or modify any of the four existing keystore secrets).\n"
+    )
+    if summary_path:
+        p = Path(summary_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("a", encoding="utf-8") as f:
+            f.write(markdown + "\n")
+    return markdown
 
 
 def parse_semver(version: str) -> tuple[int, int, int]:
@@ -1021,6 +1078,16 @@ def main(argv: list[str] | None = None) -> int:
     p_vks.add_argument("--password-env", default="ANDROID_KEYSTORE_PASSWORD")
     p_vks.add_argument("--expected-cert-sha256", default=os.environ.get("ANDROID_SIGNING_CERT_SHA256", ""))
 
+    p_iks = sub.add_parser(
+        "inspect-keystore-fingerprint",
+        help="Extract public candidate SHA-256 from existing keystore and write GITHUB_STEP_SUMMARY (bootstrap diagnostic only)",
+    )
+    p_iks.add_argument("--keystore", required=True)
+    p_iks.add_argument("--alias", default=os.environ.get("ANDROID_KEY_ALIAS", ""))
+    p_iks.add_argument("--password-env", default="ANDROID_KEYSTORE_PASSWORD")
+    p_iks.add_argument("--github-step-summary", default=os.environ.get("GITHUB_STEP_SUMMARY", ""))
+    p_iks.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", DEFAULT_GITHUB_REPO))
+
     args = parser.parse_args(argv)
     try:
         if args.cmd == "allocate":
@@ -1183,6 +1250,22 @@ def main(argv: list[str] | None = None) -> int:
                 trusted_cert_sha256=args.expected_cert_sha256,
             )
             print(f"Keystore certificate verified against trusted fingerprint ({actual_fp[:12]}...).")
+            return 0
+
+        if args.cmd == "inspect-keystore-fingerprint":
+            candidate_fp, owner_dn = extract_keystore_cert_fingerprint(
+                keystore_path=Path(args.keystore),
+                keystore_password_env=args.password_env,
+                key_alias=args.alias,
+            )
+            write_candidate_fingerprint_summary(
+                summary_path=args.github_step_summary or None,
+                candidate_sha256=candidate_fp,
+                owner_dn=owner_dn,
+                repo=args.repo,
+            )
+            print("CANDIDATE TRUSTED PRODUCTION CERTIFICATE SHA-256 (requires manual owner approval):")
+            print(candidate_fp)
             return 0
 
     except ReleaseGateError as err:

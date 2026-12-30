@@ -32,6 +32,7 @@ Configure under **GitHub Repository → Settings → Secrets and variables → A
 | `ANDROID_SIGNING_CERT_SHA256` | **Secret** *(preferred)* or **Variable** | Independently established 64-hex SHA-256 certificate fingerprint of the official production signing key. Must **never** equal the debug certificate (`4b4ce20ab20cd1f954073fa4700c4ea1bc7989f5c7c2cd6ffdfb01dc1489e592`). |
 
 - Always verify `ANDROID_SIGNING_CERT_SHA256` matches the output of `keytool -list -v` on the **official backed-up production keystore**—never derive or overwrite it from an arbitrary APK build.
+- **Fingerprint-Bootstrap Diagnostic (Fails Closed):** If all four keystore secrets are present but `ANDROID_SIGNING_CERT_SHA256` is unset, the production workflow decodes the keystore into a private temporary file, inspects the certificate associated with the configured alias via `keytool`, and writes a clearly labelled `CANDIDATE TRUSTED PRODUCTION CERTIFICATE SHA-256` to `$GITHUB_STEP_SUMMARY`. The workflow unconditionally halts (`exit 1`) without creating a tag, ledger entry, or release until the owner manually reviews and configures the value in GitHub Settings.
 - Missing secrets or malformed/debug fingerprints fail fast at step **`Validate Production Signing & Fingerprint Secrets`** naming only the missing key(s), never secret values.
 
 ## 3. Permanent Versioning, Tagging & Ledger Policy

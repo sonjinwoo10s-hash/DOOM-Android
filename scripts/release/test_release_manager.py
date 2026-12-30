@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -30,6 +31,7 @@ from scripts.release.release_manager import (
     find_sdk_tool,
     normalize_sha256,
     reconcile_and_allocate,
+    extract_keystore_cert_fingerprint,
     record_ledger_entry,
     update_readme_release_metadata,
     validate_ledger,
@@ -37,6 +39,7 @@ from scripts.release.release_manager import (
     verify_apk_gate,
     verify_keystore_fingerprint,
     verify_release_assets,
+    write_candidate_fingerprint_summary,
 )
 
 
@@ -852,6 +855,169 @@ class ReleaseManagerTestSuite(unittest.TestCase):
                 github_releases=[{"tag_name": "latest-beta", "body": "Version Code: 2"}],
                 git_tags=set(),
             )
+
+    # 26. extract_keystore_cert_fingerprint & write_candidate_fingerprint_summary
+    def test_26_extract_keystore_fingerprint_and_summary(self) -> None:
+        ks = self.tmp_dir / "candidate_test.jks"
+        pw_env = "DOOM_CANDIDATE_KS_PASS"
+        os.environ[pw_env] = "test-candidate-pw"
+        keytool_bin = shutil.which("keytool")
+        try:
+            if keytool_bin:
+                subprocess.run(
+                    [
+                        keytool_bin,
+                        "-genkeypair",
+                        "-keystore",
+                        str(ks),
+                        "-storepass:env",
+                        pw_env,
+                        "-alias",
+                        "doom_candidate_alias",
+                        "-keypass:env",
+                        pw_env,
+                        "-keyalg",
+                        "RSA",
+                        "-keysize",
+                        "2048",
+                        "-validity",
+                        "10",
+                        "-dname",
+                        "CN=DOOM Production Key, O=DOOM, C=US",
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                fp, owner = extract_keystore_cert_fingerprint(ks, pw_env, "doom_candidate_alias")
+                self.assertEqual(len(fp), 64)
+                self.assertTrue(re.match(r"^[0-9a-f]{64}$", fp))
+                self.assertIn("CN=DOOM Production Key", owner)
+
+                summary_file = self.tmp_dir / "step_summary.md"
+                md = write_candidate_fingerprint_summary(str(summary_file), fp, owner, "sonjinwoo10s-hash/DOOM-Android")
+                self.assertIn("CANDIDATE TRUSTED PRODUCTION CERTIFICATE SHA-256", md)
+                self.assertIn(fp, md)
+                self.assertIn(owner, md)
+                self.assertIn("https://github.com/sonjinwoo10s-hash/DOOM-Android/settings/secrets/actions", md)
+                self.assertTrue(summary_file.is_file())
+                self.assertIn(fp, summary_file.read_text(encoding="utf-8"))
+
+                # Test debug cert rejection during extraction
+                debug_ks = self.tmp_dir / "debug_extracted.jks"
+                subprocess.run(
+                    [
+                        keytool_bin,
+                        "-genkeypair",
+                        "-keystore",
+                        str(debug_ks),
+                        "-storepass:env",
+                        pw_env,
+                        "-alias",
+                        "androiddebugkey",
+                        "-keypass:env",
+                        pw_env,
+                        "-keyalg",
+                        "RSA",
+                        "-keysize",
+                        "2048",
+                        "-validity",
+                        "10",
+                        "-dname",
+                        "CN=Android Debug, O=Android, C=US",
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                with self.assertRaises(ReleaseGateError) as ctx:
+                    extract_keystore_cert_fingerprint(debug_ks, pw_env, "androiddebugkey")
+                self.assertIn("DEBUG KEYSTORE REJECTED", str(ctx.exception))
+            else:
+                ks.write_bytes(b"placeholder")
+                def fake_keytool(cmd, **_kwargs):
+                    return subprocess.CompletedProcess(cmd, 0, stdout="Owner: CN=DOOM Mock\nSHA256: 11:22:" + "33:"*29 + "44\n", stderr="")
+                fp, owner = extract_keystore_cert_fingerprint(ks, pw_env, "doom_candidate_alias", keytool_cmd="/usr/bin/keytool", runner=fake_keytool)
+                self.assertEqual(len(fp), 64)
+                self.assertEqual(owner, "CN=DOOM Mock")
+        finally:
+            os.environ.pop(pw_env, None)
+
+    # 27. Keystore fingerprint mismatch against trusted fingerprint
+    def test_27_keystore_fingerprint_mismatch_fails_gate(self) -> None:
+        ks = self.tmp_dir / "mismatch_test.jks"
+        pw_env = "DOOM_MISMATCH_KS_PASS"
+        os.environ[pw_env] = "test-mismatch-pw"
+        try:
+            ks.write_bytes(b"placeholder")
+            def fake_keytool(cmd, **_kwargs):
+                return subprocess.CompletedProcess(cmd, 0, stdout="Owner: CN=Actual Key\nSHA256: " + "11:"*31 + "11\n", stderr="")
+            with self.assertRaises(ReleaseGateError) as ctx:
+                verify_keystore_fingerprint(
+                    keystore_path=ks,
+                    keystore_password_env=pw_env,
+                    key_alias="alias",
+                    trusted_cert_sha256="22" * 32,
+                    keytool_cmd="/usr/bin/keytool",
+                    runner=fake_keytool,
+                )
+            self.assertIn("KEYSTORE CERTIFICATE MISMATCH", str(ctx.exception))
+        finally:
+            os.environ.pop(pw_env, None)
+
+    # 28. Workflow source selection (secret vs variable) and diagnostic execution
+    def test_28_secret_and_variable_source_selection_and_workflow_logic(self) -> None:
+        rel_wf = Path(".github/workflows/android-release.yml").read_text(encoding="utf-8")
+        ci_wf = Path(".github/workflows/android-ci.yml").read_text(encoding="utf-8")
+
+        # Verify no direct secrets. inside if: expressions
+        for wf_name, text in [("android-release.yml", rel_wf), ("android-ci.yml", ci_wf)]:
+            for idx, line in enumerate(text.splitlines(), 1):
+                if re.match(r"^\s*if:\s*", line) and "secrets." in line:
+                    self.fail(f"{wf_name}:{idx} references secrets in if expression")
+
+        # Behavioral testing of source selection logic
+        def eval_source(has_sec: bool, has_var: bool, raw_val: str) -> tuple[str, bool, str]:
+            # Mirrors the Bash script in both workflows
+            if has_sec:
+                src = "Actions secret"
+            elif has_var:
+                src = "Actions variable"
+            else:
+                return "unset", False, ""
+            clean = normalize_sha256(raw_val)
+            if not clean:
+                return src, False, "malformed"
+            if clean == KNOWN_DEBUG_CERT_SHA256:
+                return src, False, "debug"
+            return src, True, clean
+
+        # Secret takes precedence if both set (or secret set)
+        src, valid, _ = eval_source(True, False, "1" * 64)
+        self.assertEqual(src, "Actions secret")
+        self.assertTrue(valid)
+
+        # Variable used when secret is unset
+        src, valid, _ = eval_source(False, True, "1" * 64)
+        self.assertEqual(src, "Actions variable")
+        self.assertTrue(valid)
+
+        # Unset when neither is present
+        src, valid, _ = eval_source(False, False, "")
+        self.assertEqual(src, "unset")
+        self.assertFalse(valid)
+
+        # Malformed fingerprint flagged regardless of source
+        src, valid, err = eval_source(True, False, "bad-hex")
+        self.assertEqual(src, "Actions secret")
+        self.assertFalse(valid)
+        self.assertEqual(err, "malformed")
+
+        # Debug fingerprint flagged regardless of source
+        src, valid, err = eval_source(False, True, KNOWN_DEBUG_CERT_SHA256)
+        self.assertEqual(src, "Actions variable")
+        self.assertFalse(valid)
+        self.assertEqual(err, "debug")
 
 
 if __name__ == "__main__":

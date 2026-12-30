@@ -139,7 +139,9 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 || vars.ANDROID_SIGNING_CERT_SHA256 }}
           HAS_TRUSTED_FP: ${{ steps.signing_check.outputs.has_trusted_fingerprint }}
+          REPO_NAME: ${{ github.repository }}
         run: |
+          set -euo pipefail
           KEYSTORE_PATH="/tmp/release.keystore"
           umask 077
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
@@ -152,9 +154,12 @@ jobs:
               --keystore "$KEYSTORE_PATH" \
               --alias "$ANDROID_KEY_ALIAS" \
               --password-env ANDROID_KEYSTORE_PASSWORD
-          elif ! keytool -list -keystore "$KEYSTORE_PATH" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" >/dev/null 2>&1; then
-            echo "ERROR: Production keystore cannot be opened or alias is invalid."
-            exit 1
+          else
+            python3 scripts/release/release_manager.py inspect-keystore-fingerprint \
+              --keystore "$KEYSTORE_PATH" \
+              --alias "$ANDROID_KEY_ALIAS" \
+              --password-env ANDROID_KEYSTORE_PASSWORD \
+              --repo "${REPO_NAME:-sonjinwoo10s-hash/DOOM-Android}"
           fi
           echo "keystore_path=$KEYSTORE_PATH" >> "$GITHUB_OUTPUT"
 
