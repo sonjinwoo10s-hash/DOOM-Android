@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.DoomPreferences
 import com.example.data.ProviderEntity
 import com.example.security.KeystoreVault
@@ -154,14 +155,19 @@ fun ProvidersScreen(
                                 color = pal.white
                             )
                             Text(
-                                text = "Disabled by default so Gemini is never mandatory.",
+                                text = if (BuildConfig.FIREBASE_CONFIGURED) {
+                                    "Disabled by default so Gemini is never mandatory."
+                                } else {
+                                    "Not configured in this build (missing google-services.json). Local commands and custom/offline AI remain active."
+                                },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = pal.textDim
+                                color = if (BuildConfig.FIREBASE_CONFIGURED) pal.textDim else pal.acc2
                             )
                         }
                         Switch(
                             checked = prefs.allowGeminiFallback,
                             onCheckedChange = onSetAllowGeminiFallback,
+                            enabled = BuildConfig.FIREBASE_CONFIGURED || prefs.allowGeminiFallback,
                             colors = SwitchDefaults.colors(checkedThumbColor = pal.dark, checkedTrackColor = pal.acc2)
                         )
                     }

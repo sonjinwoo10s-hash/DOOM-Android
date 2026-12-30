@@ -12,6 +12,7 @@ import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
+import com.example.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -21,6 +22,8 @@ import kotlinx.coroutines.withTimeout
 private const val TAG = "GeminiDoomClient"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
+internal const val FIREBASE_NOT_CONFIGURED_MESSAGE =
+    "Optional Firebase Gemini fallback is not configured in this build (missing google-services.json). Local commands, custom providers, and verified offline AI models remain available."
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -40,7 +43,17 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
  * Firebase AI Logic wrapper for Doctor Doom using gemini-4-hydrogen (ThinkingLevel.LOW)
  * with automatic transient failover to gemini-3.5-flash-lite (ThinkingLevel.MINIMAL).
  */
-class GeminiDoomClient {
+class GeminiDoomClient(
+    private val firebaseConfigured: Boolean = BuildConfig.FIREBASE_CONFIGURED
+) {
+
+    fun isConfigured(): Boolean = firebaseConfigured
+
+    private fun requireConfigured() {
+        if (!firebaseConfigured) {
+            throw IllegalStateException(FIREBASE_NOT_CONFIGURED_MESSAGE)
+        }
+    }
 
     private fun buildModel(
         modelName: String,
@@ -73,7 +86,13 @@ class GeminiDoomClient {
         systemInstruction: String,
         block: suspend (GenerativeModel) -> T
     ): T {
-        val primary = buildModel("gemini-4-hydrogen", ThinkingLevel.LOW, systemInstruction)
+        requireConfigured()
+        val primary = try {
+            buildModel("gemini-4-hydrogen", ThinkingLevel.LOW, systemInstruction)
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "Firebase AI Logic unavailable", e)
+            throw IllegalStateException(FIREBASE_NOT_CONFIGURED_MESSAGE, e)
+        }
         val fallback = buildModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, systemInstruction)
         try {
             return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }

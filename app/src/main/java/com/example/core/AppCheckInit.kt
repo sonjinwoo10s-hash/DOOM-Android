@@ -21,9 +21,17 @@ private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
  * Debug builds persist the launch Intent debug secret synchronously via commit().
  */
 fun configureAppCheck(context: Context, intent: Intent?) {
+    if (!BuildConfig.FIREBASE_CONFIGURED) {
+        Log.i(TAG, "Firebase is not configured (missing google-services.json); skipping App Check initialization.")
+        return
+    }
     try {
         if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
+            val initialized = FirebaseApp.initializeApp(context)
+            if (initialized == null) {
+                Log.w(TAG, "FirebaseApp.initializeApp returned null; Firebase options are unavailable.")
+                return
+            }
         }
 
         if (BuildConfig.DEBUG) {

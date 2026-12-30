@@ -2,7 +2,27 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
-    alias(libs.plugins.google.services)
+}
+
+val googleServicesFile = file("google-services.json")
+val hasValidGoogleServices: Boolean = googleServicesFile.isFile && googleServicesFile.length() > 0L && runCatching {
+    val parsed = groovy.json.JsonSlurper().parse(googleServicesFile) as? Map<*, *> ?: return@runCatching false
+    val projectInfo = parsed["project_info"] as? Map<*, *> ?: return@runCatching false
+    val projectId = (projectInfo["project_id"] as? String).orEmpty().trim()
+    val clients = parsed["client"] as? List<*> ?: return@runCatching false
+    projectId.isNotBlank() &&
+        !projectId.equals("remixed-project-id", ignoreCase = true) &&
+        clients.any { entry ->
+            val clientInfo = (entry as? Map<*, *>)?.get("client_info") as? Map<*, *>
+            val androidInfo = clientInfo?.get("android_client_info") as? Map<*, *>
+            (androidInfo?.get("package_name") as? String) == "com.aistudio.doctordoom.xvrktm"
+        }
+}.getOrDefault(false)
+
+if (hasValidGoogleServices) {
+    apply(plugin = libs.plugins.google.services.get().pluginId)
+} else {
+    logger.lifecycle("DOOM build: valid app/google-services.json not found — skipping Google Services plugin; optional Firebase Gemini fallback will report unavailable.")
 }
 
 android {
@@ -62,6 +82,7 @@ android {
         versionCode = resolvedVersionCode
         versionName = resolvedVersionName
         buildConfigField("String", "TRUSTED_PRODUCTION_CERT_SHA256", "\"$trustedProductionCertSha256\"")
+        buildConfigField("boolean", "FIREBASE_CONFIGURED", hasValidGoogleServices.toString())
     }
 
     signingConfigs {
