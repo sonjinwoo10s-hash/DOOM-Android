@@ -70,4 +70,14 @@
     <string name="action_install_verified">INSTALL VERIFIED UPDATE</string>
     <string name="action_authorize_install">AUTHORIZE INSTALL SOURCE</string>
     <string name="action_cancel_download">CANCEL DOWNLOAD</string>
+    <string name="assistant_service_label">DOOM System Assistant</string>
+    <string name="assistant_overlay_title">MR. DOOM</string>
+    <string name="assistant_overlay_listening">Listening for your command…</string>
+    <string name="assistant_action_speak">Speak</string>
+    <string name="assistant_action_open_doom">Open DOOM</string>
+    <string name="assistant_setup_title">System Assistant Setup</string>
+    <string name="assistant_set_default">Set DOOM as Default Assistant</string>
+    <string name="assistant_open_settings">Open Assistant Settings</string>
+    <string name="voice_studio_title">MR. DOOM Voice Studio</string>
+    <string name="voice_studio_restore">Restore Default Voice</string>
 </resources>

@@ -7,6 +7,10 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.offline.OfflineModelManager
+import com.example.assistant.AndroidAssistantEnvironment
+import com.example.assistant.AssistantRoleManager
+import com.example.assistant.AssistantServiceState
+import com.example.assistant.AssistantStatusSnapshot
 import com.example.automation.DeviceController
 import com.example.automation.DoomAccessibilityService
 import com.example.automation.WhatsAppAutomator
@@ -60,6 +64,8 @@ import com.example.update.UpdateWorker
 import com.example.voice.AvatarVisualPhase
 import com.example.voice.DoomSpeechState
 import com.example.voice.DoomWakeService
+import com.example.voice.VoiceDescriptor
+import com.example.voice.VoiceEngineSnapshot
 import com.example.voice.VoiceServiceEvent
 import com.example.voice.WakeMode
 import com.example.voice.WakeTelemetrySnapshot
@@ -125,8 +131,17 @@ class DoomViewModel(application: Application) : AndroidViewModel(application) {
         onError = { err ->
             _statusBanner.value = err
             _mode.value = AssistantMode.READY
+        },
+        onFallbackNotice = { notice ->
+            viewModelScope.launch { prefsRepo.setVoiceFallbackNotice(notice) }
         }
     )
+
+    val assistantRoleManager = AssistantRoleManager(
+        AndroidAssistantEnvironment(application) { DoomSpeechState.wakeConfig.value }
+    )
+    val assistantStatus: StateFlow<AssistantStatusSnapshot> = AssistantServiceState.status
+    val voiceEngineSnapshot: StateFlow<VoiceEngineSnapshot> = voiceManager.voiceSnapshot
 
     val preferences: StateFlow<DoomPreferences> = prefsRepo.preferences
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DoomPreferences())
@@ -175,6 +190,12 @@ class DoomViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _offlineAiOpen = MutableStateFlow(false)
     val offlineAiOpen: StateFlow<Boolean> = _offlineAiOpen.asStateFlow()
+
+    private val _assistantSetupOpen = MutableStateFlow(false)
+    val assistantSetupOpen: StateFlow<Boolean> = _assistantSetupOpen.asStateFlow()
+
+    private val _voiceStudioOpen = MutableStateFlow(false)
+    val voiceStudioOpen: StateFlow<Boolean> = _voiceStudioOpen.asStateFlow()
 
     private val _deviceCompatibility = MutableStateFlow<DeviceCompatibilityReport?>(null)
     val deviceCompatibility: StateFlow<DeviceCompatibilityReport?> = _deviceCompatibility.asStateFlow()
@@ -243,9 +264,18 @@ class DoomViewModel(application: Application) : AndroidViewModel(application) {
             }
             val initialPrefs = prefsRepo.preferences.first()
             audioPlayer.setVolume(initialPrefs.cueVolume)
-            voiceManager.updateVoiceParams(initialPrefs.speechPitch, initialPrefs.speechRate, initialPrefs.speechLocale)
+            voiceManager.updateVoiceParams(
+                newPitch = initialPrefs.speechPitch,
+                newRate = initialPrefs.speechRate,
+                localeTag = initialPrefs.speechLocale,
+                enginePackage = initialPrefs.ttsEnginePackage,
+                arabicVoiceName = initialPrefs.arabicVoiceName,
+                englishVoiceName = initialPrefs.englishVoiceName,
+                manualVoiceName = initialPrefs.selectedVoiceName
+            )
             DoomSpeechState.configuredLocale = initialPrefs.speechLocale
             DoomSpeechState.configuredWakePhrase = initialPrefs.wakePhrase
+            assistantRoleManager.inspectStatus(DoomSpeechState.wakeConfig.value)
             val initCfg = WakeWordConfig(
                 englishEnabled = true,
                 arabicEnabled = initialPrefs.arabicWakeEnabled,
@@ -286,7 +316,15 @@ class DoomViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             prefsRepo.preferences.collect { p ->
                 audioPlayer.setVolume(p.cueVolume)
-                voiceManager.updateVoiceParams(p.speechPitch, p.speechRate, p.speechLocale)
+                voiceManager.updateVoiceParams(
+                    newPitch = p.speechPitch,
+                    newRate = p.speechRate,
+                    localeTag = p.speechLocale,
+                    enginePackage = p.ttsEnginePackage,
+                    arabicVoiceName = p.arabicVoiceName,
+                    englishVoiceName = p.englishVoiceName,
+                    manualVoiceName = p.selectedVoiceName
+                )
                 DoomSpeechState.configuredLocale = p.speechLocale
                 DoomSpeechState.configuredWakePhrase = p.wakePhrase
                 DoomSpeechState.updateWakeConfig(
@@ -337,6 +375,16 @@ class DoomViewModel(application: Application) : AndroidViewModel(application) {
                     is VoiceServiceEvent.StatusNote -> _statusBanner.value = event.message
                     VoiceServiceEvent.FalseActivationReported -> _statusBanner.value = "False wake logged for tuning."
                     VoiceServiceEvent.MissedActivationReported -> _statusBanner.value = "Missed wake logged for tuning."
+                }
+            }
+        }
+        // Observe native Android Assistant invocations (ACTION_ASSIST, VOICE_COMMAND, VoiceInteractionSession).
+        viewModelScope.launch {
+            AssistantServiceState.invocations.collect { inv ->
+                if (inv.transcript.isNotBlank()) {
+                    sendCommand(inv.transcript, fromVoice = true)
+                } else if (prefsLoaded.value) {
+                    startVoiceListening()
                 }
             }
         }
@@ -1156,6 +1204,80 @@ class DoomViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeOfflineAiScreen() {
         _offlineAiOpen.value = false
+    }
+
+    // --- Native Android Assistant Setup & MR. DOOM Voice Studio ---
+    fun openAssistantSetupScreen() {
+        _assistantSetupOpen.value = true
+        refreshAssistantStatus()
+    }
+
+    fun closeAssistantSetupScreen() {
+        _assistantSetupOpen.value = false
+    }
+
+    fun refreshAssistantStatus() {
+        assistantRoleManager.inspectStatus(DoomSpeechState.wakeConfig.value)
+    }
+
+    fun createRequestRoleIntent(): android.content.Intent? =
+        assistantRoleManager.createRequestRoleIntent()
+
+    fun openAssistantSettings() {
+        val intent = assistantRoleManager.createAssistantSettingsIntent()
+        runCatching { app.startActivity(intent) }
+            .onFailure { _statusBanner.value = "Could not open Android Assistant Settings." }
+    }
+
+    fun openVoiceStudioScreen() {
+        _voiceStudioOpen.value = true
+        voiceManager.refreshVoiceCatalog()
+    }
+
+    fun closeVoiceStudioScreen() {
+        _voiceStudioOpen.value = false
+    }
+
+    fun setTtsEnginePackage(pkg: String) = viewModelScope.launch {
+        prefsRepo.setTtsEnginePackage(pkg)
+    }
+
+    fun selectArabicVoice(voice: VoiceDescriptor) = viewModelScope.launch {
+        prefsRepo.setArabicVoiceName(voice.name)
+        prefsRepo.setSelectedVoiceName(voice.name)
+    }
+
+    fun selectEnglishVoice(voice: VoiceDescriptor) = viewModelScope.launch {
+        prefsRepo.setEnglishVoiceName(voice.name)
+        prefsRepo.setSelectedVoiceName(voice.name)
+    }
+
+    fun previewVoicePhrase(phrase: String, voice: VoiceDescriptor? = null) {
+        val started = voiceManager.previewPhrase(phrase, voice)
+        if (!started) {
+            _statusBanner.value = "TTS engine is still initializing or unavailable for this phrase."
+        }
+    }
+
+    fun stopVoicePreview() {
+        voiceManager.stopSpeaking()
+    }
+
+    fun restoreDefaultVoice() = viewModelScope.launch {
+        prefsRepo.restoreDefaultVoiceSettings()
+        voiceManager.refreshVoiceCatalog()
+        _statusBanner.value = "MR. DOOM default voice settings restored."
+    }
+
+    fun refreshVoiceCatalog() {
+        voiceManager.refreshVoiceCatalog()
+    }
+
+    fun openTtsSettings() {
+        val intent = android.content.Intent("com.android.settings.TTS_SETTINGS")
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { app.startActivity(intent) }
+            .onFailure { openAssistantSettings() }
     }
 
     // --- GitHub Releases In-App OTA Updates ---

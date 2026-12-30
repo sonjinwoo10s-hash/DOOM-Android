@@ -24,6 +24,11 @@ data class DoomPreferences(
     val speechPitch: Float = 0.78f,       // deep Doom register
     val speechRate: Float = 0.90f,        // measured cadence
     val speechLocale: String = "ar-EG",   // "ar-EG", "en-US", "auto"
+    val ttsEnginePackage: String = "",    // empty = system default TTS engine
+    val selectedVoiceName: String = "",   // manual voice override (optional)
+    val arabicVoiceName: String = "",     // preferred Arabic voice name
+    val englishVoiceName: String = "",    // preferred English voice name
+    val voiceFallbackNotice: String = "", // last honest fallback explanation
     val wakeWordEnabled: Boolean = false,
     val wakePhrase: String = "DOOM",
     val arabicWakeEnabled: Boolean = true,
@@ -58,6 +63,11 @@ class PreferencesRepository(private val context: Context) {
         val SPEECH_PITCH = floatPreferencesKey("speech_pitch")
         val SPEECH_RATE = floatPreferencesKey("speech_rate")
         val SPEECH_LOCALE = stringPreferencesKey("speech_locale")
+        val TTS_ENGINE_PACKAGE = stringPreferencesKey("tts_engine_package")
+        val SELECTED_VOICE_NAME = stringPreferencesKey("selected_voice_name")
+        val ARABIC_VOICE_NAME = stringPreferencesKey("arabic_voice_name")
+        val ENGLISH_VOICE_NAME = stringPreferencesKey("english_voice_name")
+        val VOICE_FALLBACK_NOTICE = stringPreferencesKey("voice_fallback_notice")
         val WAKE_WORD_ENABLED = booleanPreferencesKey("wake_word_enabled")
         val WAKE_PHRASE = stringPreferencesKey("wake_phrase")
         val ARABIC_WAKE_ENABLED = booleanPreferencesKey("arabic_wake_enabled")
@@ -91,6 +101,11 @@ class PreferencesRepository(private val context: Context) {
             speechPitch = (p[Keys.SPEECH_PITCH] ?: 0.78f).coerceIn(0.5f, 1.5f),
             speechRate = (p[Keys.SPEECH_RATE] ?: 0.90f).coerceIn(0.6f, 1.4f),
             speechLocale = p[Keys.SPEECH_LOCALE]?.takeIf { it in setOf("ar-EG", "en-US", "auto") } ?: "ar-EG",
+            ttsEnginePackage = p[Keys.TTS_ENGINE_PACKAGE].orEmpty(),
+            selectedVoiceName = p[Keys.SELECTED_VOICE_NAME].orEmpty(),
+            arabicVoiceName = p[Keys.ARABIC_VOICE_NAME].orEmpty(),
+            englishVoiceName = p[Keys.ENGLISH_VOICE_NAME].orEmpty(),
+            voiceFallbackNotice = p[Keys.VOICE_FALLBACK_NOTICE].orEmpty(),
             wakeWordEnabled = p[Keys.WAKE_WORD_ENABLED] ?: false,
             wakePhrase = p[Keys.WAKE_PHRASE]?.takeIf { it.isNotBlank() } ?: "DOOM",
             arabicWakeEnabled = p[Keys.ARABIC_WAKE_ENABLED] ?: true,
@@ -149,6 +164,39 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setSpeechLocale(locale: String) {
         val safe = if (locale in setOf("ar-EG", "en-US", "auto")) locale else "ar-EG"
         context.doomDataStore.edit { it[Keys.SPEECH_LOCALE] = safe }
+    }
+
+    suspend fun setTtsEnginePackage(pkg: String) {
+        context.doomDataStore.edit { it[Keys.TTS_ENGINE_PACKAGE] = pkg.trim() }
+    }
+
+    suspend fun setSelectedVoiceName(voiceName: String) {
+        context.doomDataStore.edit { it[Keys.SELECTED_VOICE_NAME] = voiceName.trim() }
+    }
+
+    suspend fun setArabicVoiceName(voiceName: String) {
+        context.doomDataStore.edit { it[Keys.ARABIC_VOICE_NAME] = voiceName.trim() }
+    }
+
+    suspend fun setEnglishVoiceName(voiceName: String) {
+        context.doomDataStore.edit { it[Keys.ENGLISH_VOICE_NAME] = voiceName.trim() }
+    }
+
+    suspend fun setVoiceFallbackNotice(notice: String) {
+        context.doomDataStore.edit { it[Keys.VOICE_FALLBACK_NOTICE] = notice.trim().take(280) }
+    }
+
+    suspend fun restoreDefaultVoiceSettings() {
+        context.doomDataStore.edit {
+            it[Keys.SPEECH_PITCH] = DEFAULT_MR_DOOM_PITCH
+            it[Keys.SPEECH_RATE] = DEFAULT_MR_DOOM_RATE
+            it[Keys.SPEECH_LOCALE] = "ar-EG"
+            it[Keys.TTS_ENGINE_PACKAGE] = ""
+            it[Keys.SELECTED_VOICE_NAME] = ""
+            it[Keys.ARABIC_VOICE_NAME] = ""
+            it[Keys.ENGLISH_VOICE_NAME] = ""
+            it[Keys.VOICE_FALLBACK_NOTICE] = ""
+        }
     }
 
     suspend fun setWakeWordEnabled(enabled: Boolean) {
@@ -229,5 +277,10 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setRequestedContactsOnce(requested: Boolean) {
         context.doomDataStore.edit { it[Keys.REQUESTED_CONTACTS_ONCE] = requested }
+    }
+
+    companion object {
+        const val DEFAULT_MR_DOOM_PITCH = 0.78f
+        const val DEFAULT_MR_DOOM_RATE = 0.90f
     }
 }

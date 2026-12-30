@@ -66,11 +66,13 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ai.offline.OfflineAiSetupScreen
 import com.example.ui.components.DoomAmbientBackdrop
+import com.example.ui.screens.AssistantSetupScreen
 import com.example.ui.screens.HudHomeScreen
 import com.example.ui.screens.MemoryScreen
 import com.example.ui.screens.ProvidersScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SystemsScreen
+import com.example.ui.screens.VoiceStudioScreen
 import com.example.ui.screens.onboarding.DoomSplashEmblem
 import com.example.ui.screens.onboarding.OnboardingFlowScreen
 import com.example.ui.theme.DoctorDoomTheme
@@ -124,6 +126,10 @@ fun DoomApp(vm: DoomViewModel = viewModel()) {
     val permissionItems by vm.permissionItems.collectAsStateWithLifecycle()
     val readiness by vm.readiness.collectAsStateWithLifecycle()
     val offlineAiOpen by vm.offlineAiOpen.collectAsStateWithLifecycle()
+    val assistantSetupOpen by vm.assistantSetupOpen.collectAsStateWithLifecycle()
+    val voiceStudioOpen by vm.voiceStudioOpen.collectAsStateWithLifecycle()
+    val assistantStatus by vm.assistantStatus.collectAsStateWithLifecycle()
+    val voiceEngineSnapshot by vm.voiceEngineSnapshot.collectAsStateWithLifecycle()
     val updateState by vm.updateState.collectAsStateWithLifecycle()
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -131,6 +137,7 @@ fun DoomApp(vm: DoomViewModel = viewModel()) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 vm.refreshSystemAudit()
+                vm.refreshAssistantStatus()
                 vm.onAppForegroundResume()
             }
         }
@@ -173,6 +180,36 @@ fun DoomApp(vm: DoomViewModel = viewModel()) {
             OfflineAiSetupScreen(
                 modelManager = vm.offlineModelManager,
                 onBack = { vm.closeOfflineAiScreen() }
+            )
+            return@DoctorDoomTheme
+        }
+
+        if (assistantSetupOpen) {
+            AssistantSetupScreen(
+                status = assistantStatus,
+                onCreateRoleIntent = { vm.createRequestRoleIntent() },
+                onOpenAssistantSettings = { vm.openAssistantSettings() },
+                onRefreshStatus = { vm.refreshAssistantStatus() },
+                onBack = { vm.closeAssistantSetupScreen() }
+            )
+            return@DoctorDoomTheme
+        }
+
+        if (voiceStudioOpen) {
+            VoiceStudioScreen(
+                prefs = prefs,
+                snapshot = voiceEngineSnapshot,
+                onSelectEngine = { vm.setTtsEnginePackage(it) },
+                onSelectArabicVoice = { vm.selectArabicVoice(it) },
+                onSelectEnglishVoice = { vm.selectEnglishVoice(it) },
+                onSpeechPitch = { vm.setSpeechPitch(it) },
+                onSpeechRate = { vm.setSpeechRate(it) },
+                onPreviewPhrase = { phrase, voice -> vm.previewVoicePhrase(phrase, voice) },
+                onStopPreview = { vm.stopVoicePreview() },
+                onRestoreDefaults = { vm.restoreDefaultVoice() },
+                onRefreshCatalog = { vm.refreshVoiceCatalog() },
+                onOpenTtsSettings = { vm.openTtsSettings() },
+                onBack = { vm.closeVoiceStudioScreen() }
             )
             return@DoctorDoomTheme
         }
@@ -324,6 +361,8 @@ fun DoomApp(vm: DoomViewModel = viewModel()) {
                                 onClearChat = { vm.clearChat() },
                                 onOpenPermissionCenter = { vm.openPermissionCenter() },
                                 onOpenOfflineAi = { vm.openOfflineAiScreen() },
+                                onOpenAssistantSetup = { vm.openAssistantSetupScreen() },
+                                onOpenVoiceStudio = { vm.openVoiceStudioScreen() },
                                 updateState = updateState,
                                 onCheckForUpdates = { vm.checkForUpdatesManual() },
                                 onDownloadAndInstall = { vm.downloadVerifiedUpdate() },

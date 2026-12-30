@@ -3,44 +3,58 @@ package com.example.core
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
-import android.util.Log
-import com.example.engine.ArabicNormalizer
 import com.example.voice.DoomSpeechState
 import com.example.voice.DoomWakeService
+import com.example.voice.MrDoomVoiceEngine
 import com.example.voice.SpeechRecognitionCallbacks
 import com.example.voice.SpeechRecognitionEngine
-import java.util.Locale
-import java.util.UUID
+import com.example.voice.VoiceDescriptor
+import com.example.voice.VoiceEngineSnapshot
 import kotlin.random.Random
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-private const val TAG = "DoomVoice"
-
 /**
- * Manages spoken output (TextToSpeech) with Arabic (Egyptian) + English auto-switching
- * and real UtteranceProgressListener synchronization with DoomWakeService (no guessed timers),
- * while delegating manual single-utterance microphone input to the single shared
- * [SpeechRecognitionEngine] (eliminating duplicate SpeechRecognizer instances).
+ * Coordinates spoken output via the single shared [MrDoomVoiceEngine] (multi-engine discovery,
+ * Egyptian Arabic priority, offline masculine ranking, audio focus, interruption) and delegates
+ * manual single-utterance microphone input to the shared [SpeechRecognitionEngine].
  */
 class DoomVoiceManager(
     context: Context,
     private val onTranscriptReady: (String) -> Unit,
     private val onPartialTranscript: (String) -> Unit,
-    private val onError: (String) -> Unit
-) : TextToSpeech.OnInitListener {
+    private val onError: (String) -> Unit,
+    onFallbackNotice: (String) -> Unit = {}
+) {
 
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val speechEngine = SpeechRecognitionEngine.shared(appContext)
-    private var tts: TextToSpeech? = TextToSpeech(appContext, this)
-    private var ttsReady = false
 
-    private var pitch = 0.78f
-    private var rate = 0.90f
+    val voiceEngine = MrDoomVoiceEngine(
+        context = appContext,
+        onSpeechStarted = {
+            mainHandler.post {
+                _isSpeaking.value = true
+                DoomWakeService.notifyTtsStarted(appContext)
+                mainHandler.removeCallbacks(speakingPulseRunnable)
+                mainHandler.post(speakingPulseRunnable)
+            }
+        },
+        onSpeechFinished = {
+            mainHandler.post {
+                _isSpeaking.value = false
+                if (!_isListening.value) _amplitude.value = 0f
+                mainHandler.removeCallbacks(speakingPulseRunnable)
+                DoomWakeService.notifyTtsFinished(appContext)
+            }
+        },
+        onFallbackNotice = onFallbackNotice
+    )
+
+    val voiceSnapshot: StateFlow<VoiceEngineSnapshot> = voiceEngine.snapshot
+
     private var preferredLocale = "ar-EG"
 
     private val _isListening = MutableStateFlow(false)
@@ -64,99 +78,45 @@ class DoomVoiceManager(
         }
     }
 
-    override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            ttsReady = true
-            tts?.language = Locale.US
-            tts?.setPitch(pitch)
-            tts?.setSpeechRate(rate)
-            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {
-                    mainHandler.post {
-                        _isSpeaking.value = true
-                        DoomWakeService.notifyTtsStarted(appContext)
-                        mainHandler.removeCallbacks(speakingPulseRunnable)
-                        mainHandler.post(speakingPulseRunnable)
-                    }
-                }
-
-                override fun onDone(utteranceId: String?) {
-                    mainHandler.post {
-                        _isSpeaking.value = false
-                        _amplitude.value = 0f
-                        mainHandler.removeCallbacks(speakingPulseRunnable)
-                        DoomWakeService.notifyTtsFinished(appContext)
-                    }
-                }
-
-                @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) {
-                    mainHandler.post {
-                        _isSpeaking.value = false
-                        _amplitude.value = 0f
-                        mainHandler.removeCallbacks(speakingPulseRunnable)
-                        DoomWakeService.notifyTtsFinished(appContext)
-                    }
-                }
-            })
-        } else {
-            Log.w(TAG, "TextToSpeech init failed with status=$status")
-        }
-    }
-
-    fun updateVoiceParams(newPitch: Float, newRate: Float, localeTag: String = preferredLocale) {
-        pitch = newPitch.coerceIn(0.5f, 1.5f)
-        rate = newRate.coerceIn(0.6f, 1.4f)
+    fun updateVoiceParams(
+        newPitch: Float,
+        newRate: Float,
+        localeTag: String = preferredLocale,
+        enginePackage: String = voiceEngine.snapshot.value.activeEnginePackage,
+        arabicVoiceName: String = "",
+        englishVoiceName: String = "",
+        manualVoiceName: String = ""
+    ) {
         preferredLocale = localeTag
-        if (ttsReady) {
-            tts?.setPitch(pitch)
-            tts?.setSpeechRate(rate)
-        }
+        voiceEngine.applyConfig(
+            pitch = newPitch,
+            rate = newRate,
+            localeTag = localeTag,
+            enginePackage = enginePackage,
+            arabicVoiceName = arabicVoiceName,
+            englishVoiceName = englishVoiceName,
+            manualVoiceName = manualVoiceName
+        )
     }
 
     fun speak(text: String): Boolean {
-        val cleaned = text
-            .replace(Regex("```[\\s\\S]*?```"), "Code block displayed on screen.")
-            .replace(Regex("[*_#`]+"), "")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-        if (cleaned.isEmpty() || !ttsReady) return false
-        stopSpeaking()
-
-        val desiredLocale = if (ArabicNormalizer.containsArabic(cleaned)) {
-            Locale.forLanguageTag("ar-EG")
-        } else {
-            Locale.US
-        }
-        val res = tts?.isLanguageAvailable(desiredLocale) ?: TextToSpeech.LANG_NOT_SUPPORTED
-        if (res >= TextToSpeech.LANG_AVAILABLE) {
-            tts?.language = desiredLocale
-        } else if (desiredLocale.language == "ar") {
-            val genericAr = Locale.forLanguageTag("ar")
-            if ((tts?.isLanguageAvailable(genericAr) ?: -1) >= TextToSpeech.LANG_AVAILABLE) {
-                tts?.language = genericAr
-            }
-        } else {
-            tts?.language = Locale.US
-        }
-        tts?.setPitch(pitch)
-        tts?.setSpeechRate(rate)
-        val id = UUID.randomUUID().toString()
-        val result = tts?.speak(cleaned.take(1200), TextToSpeech.QUEUE_FLUSH, null, id) ?: TextToSpeech.ERROR
-        if (result == TextToSpeech.SUCCESS) {
-            // Proactively signal start immediately so KWS/ASR suppress even before first audio frame.
-            DoomWakeService.notifyTtsStarted(appContext)
-            return true
-        }
-        return false
+        return voiceEngine.speak(text)
     }
+
+    fun previewPhrase(phrase: String, voice: VoiceDescriptor? = null): Boolean {
+        return if (voice != null) {
+            voiceEngine.previewVoice(voice, phrase)
+        } else {
+            voiceEngine.speak(phrase)
+        }
+    }
+
+    fun refreshVoiceCatalog() = voiceEngine.refreshCatalogAndSelections()
 
     fun stopSpeaking() {
         mainHandler.removeCallbacks(speakingPulseRunnable)
         val wasSpeaking = _isSpeaking.value || DoomSpeechState.ttsActive.value
-        if (ttsReady) {
-            runCatching { tts?.stop() }
-        }
+        voiceEngine.stop()
         _isSpeaking.value = false
         if (!_isListening.value) _amplitude.value = 0f
         if (wasSpeaking) {
@@ -166,7 +126,6 @@ class DoomVoiceManager(
 
     fun startListening() {
         stopSpeaking()
-        // If wake service is running in standby, yield to explicit active listening transition.
         speechEngine.startSingleUtterance(
             locale = preferredLocale,
             cb = object : SpeechRecognitionCallbacks {
@@ -207,11 +166,6 @@ class DoomVoiceManager(
     fun release() {
         mainHandler.removeCallbacks(speakingPulseRunnable)
         speechEngine.releaseImmediately()
-        runCatching {
-            tts?.stop()
-            tts?.shutdown()
-        }
-        tts = null
-        ttsReady = false
+        voiceEngine.release()
     }
 }

@@ -104,6 +104,8 @@ fun SettingsScreen(
     onClearChat: () -> Unit,
     onOpenPermissionCenter: () -> Unit = {},
     onOpenOfflineAi: () -> Unit = {},
+    onOpenAssistantSetup: () -> Unit = {},
+    onOpenVoiceStudio: () -> Unit = {},
     updateState: UpdateUiState = UpdateUiState(),
     onCheckForUpdates: () -> Unit = {},
     onDownloadAndInstall: () -> Unit = {},
@@ -197,6 +199,15 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("open_permission_center_button")
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        DoomPrimaryButton(
+                            text = "SYSTEM ASSISTANT SETUP",
+                            icon = Icons.Default.RecordVoiceOver,
+                            onClick = onOpenAssistantSetup,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("open_assistant_setup_button")
                         )
                     }
                 }
@@ -582,6 +593,15 @@ fun SettingsScreen(
                         onValueChange = { onCueVolume(it.toInt()) },
                         valueRange = 0f..100f,
                         colors = doomSliderColors(pal.acc2)
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    DoomPrimaryButton(
+                        text = "OPEN MR. DOOM VOICE STUDIO",
+                        icon = Icons.Default.RecordVoiceOver,
+                        onClick = onOpenVoiceStudio,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("open_voice_studio_button")
                     )
                 }
             }
