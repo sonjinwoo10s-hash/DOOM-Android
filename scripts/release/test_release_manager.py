@@ -1,0 +1,566 @@
+#!/usr/bin/env python3
+"""
+Focused unit and integration-gate test suite for scripts/release/release_manager.py.
+Covers SemVer allocation, ledger monotonicity, deleted release protection,
+concurrency collisions, missing/debug/mismatched/valid signing certificates,
+applicationId validation, unsigned/corrupted APKs, and Android update compatibility.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+from scripts.release.release_manager import (
+    KNOWN_DEBUG_CERT_SHA256,
+    ApkVerificationResult,
+    ReleaseGateError,
+    bump_semver,
+    check_update_compatibility,
+    compute_file_sha256,
+    find_sdk_tool,
+    normalize_sha256,
+    reconcile_and_allocate,
+    record_ledger_entry,
+    verify_apk_gate,
+)
+
+
+def _base_ledger(
+    releases: list[dict] | None = None,
+    max_code: int = 1,
+    highest_name: str = "1.0.0",
+) -> dict:
+    return {
+        "schemaVersion": 1,
+        "applicationId": "com.aistudio.doctordoom.xvrktm",
+        "namespace": "com.example",
+        "minSdk": 24,
+        "targetSdk": 36,
+        "expectedAbis": ["arm64-v8a", "x86_64"],
+        "baseVersionCode": 1,
+        "baseVersionName": "1.0.0",
+        "maxHistoricalVersionCode": max_code,
+        "highestVersionName": highest_name,
+        "releases": list(releases or []),
+    }
+
+
+def _ledger_entry(ver_name: str, ver_code: int, tag: str) -> dict:
+    return {
+        "versionName": ver_name,
+        "versionCode": ver_code,
+        "releaseType": "patch",
+        "commitSha": "a" * 40,
+        "gitTag": tag,
+        "applicationId": "com.aistudio.doctordoom.xvrktm",
+        "minSdk": 24,
+        "targetSdk": 36,
+        "signingCertSha256": "1" * 64,
+        "apkSha256": "2" * 64,
+        "apkSizeBytes": 1000,
+        "abis": ["arm64-v8a", "x86_64"],
+        "publishedAtUtc": "2026-12-30T00:00:00Z",
+    }
+
+
+def _create_dummy_apk(path: Path, abis: tuple[str, ...] = ("arm64-v8a", "x86_64")) -> Path:
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("AndroidManifest.xml", b"binary-manifest-placeholder")
+        zf.writestr("classes.dex", b"dex-placeholder")
+        for abi in abis:
+            zf.writestr(f"lib/{abi}/liblitert.so", b"so-placeholder")
+    return path
+
+
+class ReleaseManagerTestSuite(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp_dir = Path(tempfile.mkdtemp(prefix="doom_rel_test_"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    # 1. Default PATCH increment
+    def test_01_default_patch_increment(self) -> None:
+        ledger = _base_ledger(releases=[_ledger_entry("1.0.0", 2, "v1.0.0")], max_code=2, highest_name="1.0.0")
+        alloc = reconcile_and_allocate(
+            ledger=ledger,
+            release_type="patch",
+            github_releases=[{"tag_name": "v1.0.0", "body": "Version Code: 2"}],
+            git_tags={"v1.0.0"},
+        )
+        self.assertEqual(alloc.nextVersionName, "1.0.1")
+        self.assertEqual(alloc.nextTag, "v1.0.1")
+        self.assertEqual(alloc.nextVersionCode, 3)
+
+    # 2. Explicit MINOR increment resets patch to 0
+    def test_02_minor_increment_resets_patch(self) -> None:
+        self.assertEqual(bump_semver("1.0.1", "minor"), "1.1.0")
+        ledger = _base_ledger(releases=[_ledger_entry("1.0.1", 3, "v1.0.1")], max_code=3, highest_name="1.0.1")
+        alloc = reconcile_and_allocate(
+            ledger=ledger,
+            release_type="minor",
+            github_releases=[{"tag_name": "v1.0.1", "body": "Version Code: 3"}],
+            git_tags={"v1.0.1"},
+        )
+        self.assertEqual(alloc.nextVersionName, "1.1.0")
+        self.assertEqual(alloc.nextVersionCode, 4)
+
+    # 3. Explicit MAJOR increment resets minor and patch to 0
+    def test_03_major_increment_resets_minor_and_patch(self) -> None:
+        self.assertEqual(bump_semver("1.1.0", "major"), "2.0.0")
+        ledger = _base_ledger(releases=[_ledger_entry("1.1.0", 4, "v1.1.0")], max_code=4, highest_name="1.1.0")
+        alloc = reconcile_and_allocate(
+            ledger=ledger,
+            release_type="major",
+            github_releases=[{"tag_name": "v1.1.0", "body": "Version Code: 4"}],
+            git_tags={"v1.1.0"},
+        )
+        self.assertEqual(alloc.nextVersionName, "2.0.0")
+        self.assertEqual(alloc.nextVersionCode, 5)
+
+    # 4. Strict monotonic versionCode increase even across deleted releases
+    def test_04_deleted_github_release_does_not_reset_version_code(self) -> None:
+        ledger = _base_ledger(
+            releases=[
+                _ledger_entry("1.0.0", 2, "v1.0.0"),
+                _ledger_entry("1.0.1", 7, "v1.0.1"),
+            ],
+            max_code=7,
+            highest_name="1.0.1",
+        )
+        # v1.0.1 was deleted from GitHub Releases and Git tags; only v1.0.0 remains upstream.
+        alloc = reconcile_and_allocate(
+            ledger=ledger,
+            release_type="patch",
+            github_releases=[{"tag_name": "v1.0.0", "body": "Version Code: 2"}],
+            git_tags={"v1.0.0"},
+        )
+        self.assertIn("v1.0.1", alloc.deletedReleasesDetected)
+        self.assertEqual(alloc.nextVersionCode, 8)
+        self.assertEqual(alloc.nextVersionName, "1.0.2")
+
+    # 5. Historical ledger duplicate versionCode rejected
+    def test_05_duplicate_historical_version_code_rejected(self) -> None:
+        ledger = _base_ledger(
+            releases=[
+                _ledger_entry("1.0.0", 2, "v1.0.0"),
+                _ledger_entry("1.0.1", 2, "v1.0.1"),
+            ],
+            max_code=2,
+            highest_name="1.0.1",
+        )
+        with self.assertRaises(ReleaseGateError):
+            reconcile_and_allocate(ledger, "patch", [], set())
+
+    # 6. Existing release tag collision rejected
+    def test_06_existing_tag_collision_rejected(self) -> None:
+        ledger = _base_ledger(releases=[_ledger_entry("1.0.0", 2, "v1.0.0")], max_code=2, highest_name="1.0.0")
+        with self.assertRaises(ReleaseGateError):
+            reconcile_and_allocate(
+                ledger=ledger,
+                release_type="patch",
+                github_releases=[
+                    {"tag_name": "v1.0.0", "body": "Version Code: 2"},
+                    {"tag_name": "v1.0.1", "body": "Version Code: 3"},
+                ],
+                git_tags={"v1.0.0", "v1.0.1"},
+            )
+
+    # 7. Concurrent recheck-before-publish detects race
+    def test_07_recheck_before_publish_detects_concurrent_tag(self) -> None:
+        ledger_file = self.tmp_dir / "version-ledger.json"
+        ledger_file.write_text(json.dumps(_base_ledger(max_code=2)), encoding="utf-8")
+        ledger = json.loads(ledger_file.read_text(encoding="utf-8"))
+        ledger["releases"].append(_ledger_entry("1.0.1", 3, "v1.0.1"))
+        ledger["maxHistoricalVersionCode"] = 3
+        ledger["highestVersionName"] = "1.0.1"
+        ledger_file.write_text(json.dumps(ledger), encoding="utf-8")
+
+        # Recording duplicate versionCode into ledger fails closed.
+        with self.assertRaises(ReleaseGateError):
+            record_ledger_entry(
+                ledger_path=ledger_file,
+                verification=ApkVerificationResult(
+                    apkPath="fake.apk",
+                    applicationId="com.aistudio.doctordoom.xvrktm",
+                    versionCode=3,
+                    versionName="1.0.2",
+                    minSdk=24,
+                    targetSdk=36,
+                    signingCertSha256="a" * 64,
+                    signingCertDn="CN=DOOM",
+                    apkSha256="b" * 64,
+                    apkSizeBytes=10,
+                    packagedAbis=["arm64-v8a", "x86_64"],
+                ),
+                commit_sha="c" * 40,
+                git_tag="v1.0.2",
+                release_type="patch",
+            )
+
+    # 8. Missing trusted signing fingerprint rejects APK
+    def test_08_missing_trusted_cert_rejected(self) -> None:
+        apk = _create_dummy_apk(self.tmp_dir / "app-release.apk")
+        with self.assertRaises(ReleaseGateError) as ctx:
+            verify_apk_gate(
+                apk_path=apk,
+                expected_application_id="com.aistudio.doctordoom.xvrktm",
+                expected_version_code=2,
+                expected_version_name="1.0.1",
+                min_historical_version_code=1,
+                expected_min_sdk=24,
+                expected_target_sdk=36,
+                expected_abis=["arm64-v8a", "x86_64"],
+                trusted_cert_sha256="",
+            )
+        self.assertIn("missing or invalid", str(ctx.exception).lower())
+
+    # 9. Debug signing certificate is explicitly rejected
+    def test_09_debug_signed_apk_rejected(self) -> None:
+        apk = _create_dummy_apk(self.tmp_dir / "app-debug.apk")
+        valid_trusted = "f" * 64
+
+        def fake_runner(cmd, **_kwargs):
+            if "apksigner" in cmd[0]:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout=(
+                        "Verified using v2 scheme (APK Signature Scheme v2): true\n"
+                        f"Signer #1 certificate DN: CN=Android Debug, O=Android, C=US\n"
+                        f"Signer #1 certificate SHA-256 digest: {KNOWN_DEBUG_CERT_SHA256}\n"
+                    ),
+                    stderr="",
+                )
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with self.assertRaises(ReleaseGateError) as ctx:
+            verify_apk_gate(
+                apk_path=apk,
+                expected_application_id="com.aistudio.doctordoom.xvrktm",
+                expected_version_code=2,
+                expected_version_name="1.0.1",
+                min_historical_version_code=1,
+                expected_min_sdk=24,
+                expected_target_sdk=36,
+                expected_abis=["arm64-v8a", "x86_64"],
+                trusted_cert_sha256=valid_trusted,
+                apksigner_cmd="/usr/bin/apksigner",
+                aapt2_cmd="/usr/bin/aapt2",
+                runner=fake_runner,
+            )
+        self.assertIn("DEBUG-SIGNED APK REJECTED", str(ctx.exception))
+
+    # 10. Certificate mismatch rejected (no silent cert replacement)
+    def test_10_mismatched_signing_certificate_rejected(self) -> None:
+        apk = _create_dummy_apk(self.tmp_dir / "wrong-key.apk")
+        expected_cert = "1" * 64
+        actual_cert = "9" * 64
+
+        def fake_runner(cmd, **_kwargs):
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=(
+                    "Verified using v2 scheme: true\n"
+                    "Signer #1 certificate DN: CN=Rogue Release\n"
+                    f"Signer #1 certificate SHA-256 digest: {actual_cert}\n"
+                ),
+                stderr="",
+            )
+
+        with self.assertRaises(ReleaseGateError) as ctx:
+            verify_apk_gate(
+                apk_path=apk,
+                expected_application_id="com.aistudio.doctordoom.xvrktm",
+                expected_version_code=2,
+                expected_version_name="1.0.1",
+                min_historical_version_code=1,
+                expected_min_sdk=24,
+                expected_target_sdk=36,
+                expected_abis=["arm64-v8a", "x86_64"],
+                trusted_cert_sha256=expected_cert,
+                apksigner_cmd="/usr/bin/apksigner",
+                aapt2_cmd="/usr/bin/aapt2",
+                runner=fake_runner,
+            )
+        self.assertIn("SIGNING CERTIFICATE MISMATCH", str(ctx.exception))
+
+    # 11. Matching production certificate + real temp keystore + apksigner check accepted
+    def test_11_matching_certificate_with_real_keystore_accepted(self) -> None:
+        apk = _create_dummy_apk(self.tmp_dir / "unsigned.apk")
+        signed_apk = self.tmp_dir / "signed.apk"
+        ks = self.tmp_dir / "prod-test.jks"
+
+        keytool_bin = shutil.which("keytool")
+        try:
+            apksigner_bin = find_sdk_tool("apksigner")
+            zipalign_bin = find_sdk_tool("zipalign")
+        except ReleaseGateError:
+            apksigner_bin = ""
+            zipalign_bin = ""
+
+        if keytool_bin and apksigner_bin and zipalign_bin:
+            subprocess.run(
+                [
+                    keytool_bin,
+                    "-genkeypair",
+                    "-v",
+                    "-keystore",
+                    str(ks),
+                    "-storepass",
+                    "testpass123",
+                    "-alias",
+                    "doom_prod",
+                    "-keypass",
+                    "testpass123",
+                    "-keyalg",
+                    "RSA",
+                    "-keysize",
+                    "2048",
+                    "-validity",
+                    "10",
+                    "-dname",
+                    "CN=DOOM Prod Test, O=DOOM, C=US",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            aligned_apk = self.tmp_dir / "aligned.apk"
+            subprocess.run([zipalign_bin, "-p", "4", str(apk), str(aligned_apk)], check=True, capture_output=True)
+            subprocess.run(
+                [
+                    apksigner_bin,
+                    "sign",
+                    "--min-sdk-version",
+                    "24",
+                    "--v1-signing-enabled",
+                    "false",
+                    "--v2-signing-enabled",
+                    "true",
+                    "--ks",
+                    str(ks),
+                    "--ks-pass",
+                    "pass:testpass123",
+                    "--ks-key-alias",
+                    "doom_prod",
+                    "--key-pass",
+                    "pass:testpass123",
+                    "--out",
+                    str(signed_apk),
+                    str(aligned_apk),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            cert_out = subprocess.check_output(
+                [apksigner_bin, "verify", "--min-sdk-version", "24", "--verbose", "--print-certs", str(signed_apk)],
+                text=True,
+            )
+            # Extract real SHA-256 fingerprint produced by keytool+apksigner
+            import re
+
+            fp = normalize_sha256(re.search(r"certificate SHA-256 digest:\s*([0-9a-fA-F:]+)", cert_out).group(1))
+            apk_to_check = signed_apk
+            real_run = subprocess.run
+
+            def hybrid_runner(cmd, **kwargs):
+                if "aapt2" in cmd[0]:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout=(
+                            "package: name='com.aistudio.doctordoom.xvrktm' versionCode='2' versionName='1.0.1'\n"
+                            "sdkVersion:'24'\n"
+                            "minSdkVersion:'24'\n"
+                            "targetSdkVersion:'36'\n"
+                        ),
+                        stderr="",
+                    )
+                if "apksigner" in cmd[0] and "verify" in cmd:
+                    patched = [cmd[0], "verify", "--min-sdk-version", "24", *cmd[2:]]
+                    return real_run(patched, **kwargs)
+                return real_run(cmd, **kwargs)
+
+            res = verify_apk_gate(
+                apk_path=apk_to_check,
+                expected_application_id="com.aistudio.doctordoom.xvrktm",
+                expected_version_code=2,
+                expected_version_name="1.0.1",
+                min_historical_version_code=1,
+                expected_min_sdk=24,
+                expected_target_sdk=36,
+                expected_abis=["arm64-v8a", "x86_64"],
+                trusted_cert_sha256=fp,
+                apksigner_cmd=apksigner_bin,
+                aapt2_cmd="/usr/bin/aapt2",
+                runner=hybrid_runner,
+            )
+            self.assertEqual(res.signingCertSha256, fp)
+            self.assertEqual(res.versionCode, 2)
+        else:
+            # Fallback deterministic mock if apksigner not installed in test host
+            trusted = "a" * 64
+
+            def fake_runner(cmd, **_kwargs):
+                if "apksigner" in cmd[0]:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout=f"Signer #1 certificate DN: CN=DOOM Prod\nSigner #1 certificate SHA-256 digest: {trusted}\n",
+                        stderr="",
+                    )
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout="package: name='com.aistudio.doctordoom.xvrktm' versionCode='2' versionName='1.0.1'\nminSdkVersion:'24'\ntargetSdkVersion:'36'\n",
+                    stderr="",
+                )
+
+            res = verify_apk_gate(
+                apk_path=apk,
+                expected_application_id="com.aistudio.doctordoom.xvrktm",
+                expected_version_code=2,
+                expected_version_name="1.0.1",
+                min_historical_version_code=1,
+                expected_min_sdk=24,
+                expected_target_sdk=36,
+                expected_abis=["arm64-v8a", "x86_64"],
+                trusted_cert_sha256=trusted,
+                apksigner_cmd="/usr/bin/apksigner",
+                aapt2_cmd="/usr/bin/aapt2",
+                runner=fake_runner,
+            )
+            self.assertEqual(res.signingCertSha256, trusted)
+
+    # 12. applicationId mismatch rejected
+    def test_12_application_id_mismatch_rejected(self) -> None:
+        apk = _create_dummy_apk(self.tmp_dir / "bad-pkg.apk")
+        trusted = "b" * 64
+
+        def fake_runner(cmd, **_kwargs):
+            if "apksigner" in cmd[0]:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout=f"Signer #1 certificate DN: CN=DOOM Prod\nSigner #1 certificate SHA-256 digest: {trusted}\n",
+                    stderr="",
+                )
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout="package: name='com.evil.clone' versionCode='2' versionName='1.0.1'\nminSdkVersion:'24'\ntargetSdkVersion:'36'\n",
+                stderr="",
+            )
+
+        with self.assertRaises(ReleaseGateError) as ctx:
+            verify_apk_gate(
+                apk_path=apk,
+                expected_application_id="com.aistudio.doctordoom.xvrktm",
+                expected_version_code=2,
+                expected_version_name="1.0.1",
+                min_historical_version_code=1,
+                expected_min_sdk=24,
+                expected_target_sdk=36,
+                expected_abis=["arm64-v8a", "x86_64"],
+                trusted_cert_sha256=trusted,
+                apksigner_cmd="/usr/bin/apksigner",
+                aapt2_cmd="/usr/bin/aapt2",
+                runner=fake_runner,
+            )
+        self.assertIn("APPLICATION_ID MISMATCH", str(ctx.exception))
+
+    # 13. Unsigned or corrupted APK rejected by apksigner failure
+    def test_13_unsigned_or_corrupted_apk_rejected(self) -> None:
+        apk = _create_dummy_apk(self.tmp_dir / "unsigned.apk")
+        trusted = "c" * 64
+
+        def fake_runner(cmd, **_kwargs):
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="DOES NOT VERIFY: No JAR signers")
+
+        with self.assertRaises(ReleaseGateError) as ctx:
+            verify_apk_gate(
+                apk_path=apk,
+                expected_application_id="com.aistudio.doctordoom.xvrktm",
+                expected_version_code=2,
+                expected_version_name="1.0.1",
+                min_historical_version_code=1,
+                expected_min_sdk=24,
+                expected_target_sdk=36,
+                expected_abis=["arm64-v8a", "x86_64"],
+                trusted_cert_sha256=trusted,
+                apksigner_cmd="/usr/bin/apksigner",
+                aapt2_cmd="/usr/bin/aapt2",
+                runner=fake_runner,
+            )
+        self.assertIn("signature verification failed", str(ctx.exception).lower())
+
+    # 14. Android update compatibility check returns FAILED when adb install -r fails (e.g. INSTALL_FAILED_UPDATE_INCOMPATIBLE)
+    def test_14_update_compatibility_fails_on_adb_install_r_rejection(self) -> None:
+        prev_apk = _create_dummy_apk(self.tmp_dir / "prev.apk")
+        new_apk = _create_dummy_apk(self.tmp_dir / "new.apk")
+        trusted = "d" * 64
+
+        def fake_runner(cmd, **_kwargs):
+            if "apksigner" in cmd[0]:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout=f"Signer #1 certificate SHA-256 digest: {trusted}\n",
+                    stderr="",
+                )
+            if "aapt2" in cmd[0]:
+                code = 2 if str(prev_apk) in cmd else 3
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout=f"package: name='com.aistudio.doctordoom.xvrktm' versionCode='{code}' versionName='1.0.{code}'\n",
+                    stderr="",
+                )
+            if "adb" in cmd[0]:
+                if "devices" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="List of devices attached\nemulator-5554\tdevice\n", stderr="")
+                if "uninstall" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="Success", stderr="")
+                if "install" in cmd and "-r" in cmd:
+                    return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]")
+                if "install" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="Success", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        res = check_update_compatibility(
+            new_apk=new_apk,
+            trusted_cert_sha256=trusted,
+            expected_application_id="com.aistudio.doctordoom.xvrktm",
+            previous_apk=prev_apk,
+            adb_cmd="/usr/bin/adb",
+            apksigner_cmd="/usr/bin/apksigner",
+            aapt2_cmd="/usr/bin/aapt2",
+            runner=fake_runner,
+        )
+        self.assertEqual(res.installTestStatus, "FAILED")
+        self.assertIn("INSTALL_FAILED_UPDATE_INCOMPATIBLE", res.detail)
+
+    # 15. Missing adb / previous APK explicitly reports BLOCKED (never fake PASS)
+    def test_15_missing_previous_apk_or_adb_reports_blocked(self) -> None:
+        new_apk = _create_dummy_apk(self.tmp_dir / "new.apk")
+        res = check_update_compatibility(
+            new_apk=new_apk,
+            trusted_cert_sha256="e" * 64,
+            expected_application_id="com.aistudio.doctordoom.xvrktm",
+            previous_apk=None,
+        )
+        self.assertEqual(res.installTestStatus, "BLOCKED")
+        self.assertIn("BLOCKED", res.detail)
+
+
+if __name__ == "__main__":
+    unittest.main()

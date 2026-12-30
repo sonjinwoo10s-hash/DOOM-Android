@@ -179,3 +179,17 @@ cython_debug/
 #  refer to https://docs.cursor.com/context/ignore-files
 .cursorignore
 .cursorindexingignore
+
+# Android / Gradle
+.gradle/
+**/build/
+!**/build/outputs/
+!**/build/outputs/apk/
+*.apk
+*.ap_
+*.aab
+local.properties
+.navigation/
+.idea/
+*.keystore
+!debug.keystore

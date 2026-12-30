@@ -1,0 +1,261 @@
+name: Android Production Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_type:
+        description: 'Semantic version bump type (default: patch)'
+        required: true
+        type: choice
+        default: 'patch'
+        options:
+          - patch
+          - minor
+          - major
+
+concurrency:
+  group: doom-android-production-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  publish-release:
+    name: Build, Verify & Publish Signed Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository (Full History)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch Git Tags (No Overwrite)
+        run: git fetch --tags origin
+
+      - name: Record Build Commit SHA
+        id: build_ref
+        run: |
+          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "Building exact commit: $(git rev-parse HEAD)"
+
+      - name: Validate Production Signing & Fingerprint Secrets
+        env:
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          HAS_STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
+          HAS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
+          HAS_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
+          CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 || vars.ANDROID_SIGNING_CERT_SHA256 }}
+        run: |
+          if [ "$HAS_KEYSTORE" != "true" ] || [ "$HAS_STORE_PASS" != "true" ] || [ "$HAS_ALIAS" != "true" ] || [ "$HAS_KEY_PASS" != "true" ]; then
+            echo "ERROR: Missing production keystore secrets. Required: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD."
+            exit 1
+          fi
+          CLEAN_FP=$(printf '%s' "$CERT_SHA256" | tr -d ':\n\r\t ' | tr '[:upper:]' '[:lower:]')
+          if ! printf '%s' "$CLEAN_FP" | grep -Eq '^[0-9a-f]{64}$'; then
+            echo "ERROR: Missing or malformed ANDROID_SIGNING_CERT_SHA256 secret/variable. Establish the trusted 64-hex SHA-256 fingerprint from the official production certificate before releasing."
+            exit 1
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Set up Gradle Cache
+        uses: gradle/actions/setup-gradle@v3
+
+      - name: Reconcile Ledger & Allocate Next Version
+        id: allocate
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/release/release_manager.py allocate \
+            --ledger release/version-ledger.json \
+            --release-type "${{ inputs.release_type }}" \
+            --repo "${{ github.repository }}"
+
+      - name: Run Release Gate Unit Tests
+        run: python3 -m unittest discover -s scripts/release -p "test_*.py" -v
+
+      - name: Run Android Unit Tests (Robolectric)
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Run Android Lint
+        run: ./gradlew :app:lintDebug --no-daemon
+
+      - name: Decode & Validate Production Keystore
+        id: keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          KEYSTORE_PATH="/tmp/release.keystore"
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          if [ ! -s "$KEYSTORE_PATH" ]; then
+            echo "ERROR: Decoded keystore is empty."
+            exit 1
+          fi
+          if ! keytool -list -keystore "$KEYSTORE_PATH" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null 2>&1; then
+            echo "ERROR: Production keystore cannot be opened or alias is invalid."
+            exit 1
+          fi
+          echo "keystore_path=$KEYSTORE_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Build Production-Signed Release APK
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.keystore.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 || vars.ANDROID_SIGNING_CERT_SHA256 }}
+          DOOM_REQUIRE_PRODUCTION_SIGNING: "true"
+          DOOM_VERSION_CODE: ${{ steps.allocate.outputs.next_version_code }}
+          DOOM_VERSION_NAME: ${{ steps.allocate.outputs.next_version_name }}
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Enforce Mandatory APK Signing, Identity, VersionCode & ABI Gates
+        id: verify_apk
+        env:
+          ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 || vars.ANDROID_SIGNING_CERT_SHA256 }}
+        run: |
+          mkdir -p release-artifacts
+          python3 scripts/release/release_manager.py verify-apk \
+            --apk app/build/outputs/apk/release/app-release.apk \
+            --ledger release/version-ledger.json \
+            --expected-version-code "${{ steps.allocate.outputs.next_version_code }}" \
+            --expected-version-name "${{ steps.allocate.outputs.next_version_name }}" \
+            --json-out release-artifacts/release-metadata.json
+
+      - name: Download Latest Previous Release APK (If Published)
+        id: prev_apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - << 'PY'
+          import json, os, urllib.request
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GITHUB_TOKEN"]
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{repo}/releases?per_page=20",
+              headers={"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}", "User-Agent": "DOOM-Release"}
+          )
+          with urllib.request.urlopen(req, timeout=20) as resp:
+              releases = [r for r in json.loads(resp.read().decode()) if not r.get("draft", False)]
+          url = ""
+          for rel in releases:
+              for asset in rel.get("assets", []):
+                  if asset.get("name", "").endswith(".apk"):
+                      url = asset.get("browser_download_url", "")
+                      break
+              if url:
+                  break
+          out = os.environ["GITHUB_OUTPUT"]
+          if url:
+              dl_req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "User-Agent": "DOOM-Release"})
+              with urllib.request.urlopen(dl_req, timeout=60) as d:
+                  with open("/tmp/prev-release.apk", "wb") as f:
+                      f.write(d.read())
+              with open(out, "a", encoding="utf-8") as go:
+                  go.write("prev_apk_path=/tmp/prev-release.apk\n")
+          else:
+              with open(out, "a", encoding="utf-8") as go:
+                  go.write("prev_apk_path=\n")
+          PY
+
+      - name: Verify Android Update Compatibility
+        id: update_compat
+        env:
+          ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 || vars.ANDROID_SIGNING_CERT_SHA256 }}
+        run: |
+          python3 scripts/release/release_manager.py check-update-compat \
+            --new-apk app/build/outputs/apk/release/app-release.apk \
+            --prev-apk "${{ steps.prev_apk.outputs.prev_apk_path }}" \
+            --ledger release/version-ledger.json
+
+      - name: Cleanup Temporary Keystore & Previous APK
+        if: always()
+        run: rm -f /tmp/release.keystore /tmp/prev-release.apk
+
+      - name: Generate Checksums & Final Metadata Bundle
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk release-artifacts/DOOM-Android-release.apk
+          (cd release-artifacts && sha256sum DOOM-Android-release.apk release-metadata.json > SHA256SUMS.txt)
+          cat release-artifacts/SHA256SUMS.txt
+
+      - name: Second Pre-Publish Concurrency & Monotonicity Check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git fetch --tags origin
+          python3 scripts/release/release_manager.py recheck-before-publish \
+            --ledger release/version-ledger.json \
+            --expected-tag "${{ steps.allocate.outputs.next_tag }}" \
+            --expected-version-code "${{ steps.allocate.outputs.next_version_code }}" \
+            --repo "${{ github.repository }}"
+
+      - name: Record Permanent Version Ledger, Commit, & Push Annotated Tag
+        env:
+          NEXT_TAG: ${{ steps.allocate.outputs.next_tag }}
+          BUILD_SHA: ${{ steps.build_ref.outputs.commit_sha }}
+          RELEASE_TYPE: ${{ inputs.release_type }}
+        run: |
+          if git rev-parse -q --verify "refs/tags/${NEXT_TAG}" >/dev/null; then
+            echo "ERROR: Tag ${NEXT_TAG} already exists locally. Aborting."
+            exit 1
+          fi
+
+          # Tag the exact commit used to build & verify the APK.
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "${NEXT_TAG}" "${BUILD_SHA}" -m "DOOM Android ${NEXT_TAG} (versionCode ${{ steps.allocate.outputs.next_version_code }})"
+
+          # Record permanent ledger entry BEFORE pushing tag so partial publish failures never reuse versionCode.
+          python3 scripts/release/release_manager.py record-ledger \
+            --ledger release/version-ledger.json \
+            --verify-json release-artifacts/release-metadata.json \
+            --commit-sha "${BUILD_SHA}" \
+            --git-tag "${NEXT_TAG}" \
+            --release-type "${RELEASE_TYPE}"
+
+          git add release/version-ledger.json
+          git commit -m "chore(release): record ${NEXT_TAG} (versionCode ${{ steps.allocate.outputs.next_version_code }}) [skip ci]"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+          git push origin "refs/tags/${NEXT_TAG}"
+
+      - name: Create GitHub Release & Upload Verified Assets
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ steps.allocate.outputs.next_tag }}
+          name: DOOM Android ${{ steps.allocate.outputs.next_tag }}
+          body: |
+            ## DOOM Android ${{ steps.allocate.outputs.next_tag }}
+
+            - **Application ID:** `com.aistudio.doctordoom.xvrktm`
+            - **Version Name:** `${{ steps.allocate.outputs.next_version_name }}`
+            - **Version Code:** `${{ steps.allocate.outputs.next_version_code }}` (previous max: `${{ steps.allocate.outputs.previous_max_version_code }}`)
+            - **Build Commit:** `${{ steps.build_ref.outputs.commit_sha }}`
+            - **minSdk / targetSdk:** `24` / `36`
+            - **Packaged ABIs:** `${{ steps.verify_apk.outputs.abis }}`
+            - **Signing Cert SHA-256:** `${{ steps.verify_apk.outputs.signing_cert_sha256 }}`
+            - **APK File Size:** `${{ steps.verify_apk.outputs.apk_size }}` bytes
+            - **APK SHA-256:** `${{ steps.verify_apk.outputs.apk_sha256 }}`
+            - **Update Compatibility Install Test:** `${{ steps.update_compat.outputs.update_compat_status }}` (${{ steps.update_compat.outputs.update_compat_detail }})
+          files: |
+            release-artifacts/DOOM-Android-release.apk
+            release-artifacts/SHA256SUMS.txt
+            release-artifacts/release-metadata.json
+          draft: false
+          prerelease: false

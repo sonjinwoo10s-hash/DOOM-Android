@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "applicationId": "com.aistudio.doctordoom.xvrktm",
+  "namespace": "com.example",
+  "minSdk": 24,
+  "targetSdk": 36,
+  "expectedAbis": [
+    "arm64-v8a",
+    "x86_64"
+  ],
+  "baseVersionName": "1.0.0",
+  "baseVersionCode": 1,
+  "maxHistoricalVersionCode": 1,
+  "highestVersionName": "1.0.0",
+  "releases": []
+}

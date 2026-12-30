@@ -1,0 +1,6 @@
+{
+  "name": "Doctor Doom",
+  "description": "Doctor Doom AI voice assistant HUD with Gemini chat, speech input/output, scheduled routines, background tasks, long-term memory, and live device telemetry.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
